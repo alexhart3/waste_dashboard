@@ -9,7 +9,9 @@ records still require administrator sign-in. The form reads bins,
 contamination categories, and unfulfilled scheduled services from the database.
 Choose the exact scheduled service or leave the collection unscheduled.
 Overflowing saves a 100% fill level and an overflow flag. Drivers do not enter
-collection costs. Photos are optional JPEG, PNG, or WebP uploads up to 3 MB.
+collection costs. Photos are optional JPG/JPEG, PNG, or WebP selections up to
+25 MB. The browser resizes them to a maximum edge of 1600 pixels and compresses
+them to JPEG before uploading (target 1.5 MB, always within the 3 MB API limit).
 The backend verifies the image, strips metadata, and stores a resized JPEG in
 the private `pickup-photos` Supabase bucket. `photo_url` stores its stable
 `storage://pickup-photos/...` reference; the authenticated dashboard API returns

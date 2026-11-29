@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { fetchPickupOptions, savePickup, type PickupOptions, type PickupSubmission } from "@/lib/pickupApi";
+import { MAX_SOURCE_PHOTO_BYTES } from "@/lib/compressPhoto";
 
 function localTimeNow() {
     const date = new Date();
@@ -57,8 +58,8 @@ export default function LogPickupPage() {
             if (!Number.isFinite(collected.getTime()) || collected.getTime() > Date.now()) {
                 setError("Enter a valid service time that is not in the future."); return;
             }
-            if (photoFile && (photoFile.size > 3 * 1024 * 1024 || !["image/jpeg", "image/png", "image/webp"].includes(photoFile.type))) {
-                setError("Choose a JPEG, PNG, or WebP photo up to 3 MB."); return;
+            if (photoFile && (photoFile.size > MAX_SOURCE_PHOTO_BYTES || !["image/jpeg", "image/png", "image/webp"].includes(photoFile.type))) {
+                setError("Choose a JPG, JPEG, PNG, or WebP photo up to 25 MB."); return;
             }
             submission.current = {
                 submission_id: crypto.randomUUID(), dumpster_id: binId,
@@ -115,12 +116,12 @@ export default function LogPickupPage() {
                                 <label>Fill level *<select name="fillLevel" required defaultValue=""><option value="">Select fill level</option><option value="0">Empty (0%)</option>{[25, 50, 75, 100].map((n) => <option key={n} value={n}>{n}% full</option>)}<option value="overflow">Overflowing</option></select><span className="pickup-help">Overflowing means material outside the bin; recorded as 100% full plus overflow.</span></label>
                                 <label>Contamination present? *<select required value={contaminated} onChange={(e) => setContaminated(e.target.value)}><option value="">Select Yes or No</option><option value="no">No</option><option value="yes">Yes</option></select></label>
                                 {contaminated === "yes" && <label className="pickup-full">Contamination category *<select name="category" required defaultValue=""><option value="">Select a category</option>{options.categories.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>}
-                                <label className="pickup-full">Photo<input name="photo" type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => setPhotoFile(event.target.files?.[0] ?? null)} /><span className="pickup-help">Optional. Choose a JPEG, PNG, or WebP photo up to 3 MB. The photo is saved with this collection.</span></label>
+                                <label className="pickup-full">Photo<input name="photo" type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => setPhotoFile(event.target.files?.[0] ?? null)} /><span className="pickup-help">Optional. JPG, JPEG, PNG, or WebP up to 25 MB. Photos are automatically resized and compressed before uploading.</span></label>
                                 <label className="pickup-full">Notes{status === "Incomplete" ? " *" : ""}<textarea name="notes" rows={3} maxLength={5000} required={status === "Incomplete"} placeholder={status === "Incomplete" ? "Explain why collection was incomplete" : "Access issues, contamination details, or other observations"} /></label>
                             </div>
                         </fieldset>
                         {error && <div role="alert" className="pickup-error"><p>{error}</p><p>The submitted details are kept for a safe retry. If you need to change them, start a new submission after checking Records for a saved copy.</p></div>}
-                        <div className="pickup-actions"><button className="auth-submit" type="submit" disabled={pending || !options.bins.length}>{pending ? "Saving collection…" : locked ? "Retry save" : "Save collection"}</button>
+                        <div className="pickup-actions"><button className="auth-submit" type="submit" disabled={pending || !options.bins.length}>{pending ? photoFile ? "Preparing photo and saving…" : "Saving collection…" : locked ? "Retry save" : "Save collection"}</button>
                             {locked && !pending && <button className="btn" type="button" onClick={() => { submission.current = null; setLocked(false); setError(""); }}>Edit submission</button>}
                         </div>
                     </form>}

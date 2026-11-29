@@ -1,4 +1,5 @@
 import { fetchBackend } from "./authApi";
+import { compressPickupPhoto } from "./compressPhoto";
 
 export type PickupOptions = {
     bins: { id: string; building: string | null; stream: string; containerSize: string | null }[];
@@ -42,7 +43,7 @@ export async function fetchPickupOptions(signal?: AbortSignal): Promise<PickupOp
 export async function savePickup(entry: PickupSubmission, photo: File | null = null): Promise<{ id: string; saved: boolean }> {
     const body = new FormData();
     body.append("entry", JSON.stringify(entry));
-    if (photo) body.append("photo", photo);
+    if (photo) body.append("photo", await compressPickupPhoto(photo));
     return readResponse(await fetchBackend("/pickups", {
         method: "POST",
         body, cache: "no-store",
