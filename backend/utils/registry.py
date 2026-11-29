@@ -1,4 +1,5 @@
 import os
+from functools import lru_cache
 from pathlib import Path
 
 import httpx
@@ -17,6 +18,17 @@ supabase : Client = create_client(
     # runtime. Use a pooled HTTP/1.1 client for FastAPI's synchronous requests.
     options=SyncClientOptions(httpx_client=httpx.Client(http2=False, timeout=30.0)),
 )
+
+
+@lru_cache(maxsize=1)
+def pickup_write_client():
+    """Keep privileged credentials on the server; never fall back to a public key."""
+    from fastapi import HTTPException
+    secret = os.getenv("SUPABASE_SECRET_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+    if not secret:
+        raise HTTPException(503, "Collection saving is not configured. Set SUPABASE_SECRET_KEY on the backend.")
+    return create_client(url, secret, options=SyncClientOptions(
+        httpx_client=httpx.Client(http2=False, timeout=30.0)))
 
 ALLOWED_FIELDS = {
     "fulfilled_pickups": {

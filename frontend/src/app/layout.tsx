@@ -1,10 +1,7 @@
 import type { Metadata } from "next";
 import { Public_Sans, IBM_Plex_Mono } from "next/font/google";
 import "./globals.css";
-import AuthGate from "@/components/AuthGate";
-import Navbar from "@/components/Navbar";
-import FilterBar from "@/components/FilterBar";
-import { DashboardDataProvider } from "@/components/DashboardDataProvider";
+import AppShell from "@/components/AppShell";
 
 const publicSans = Public_Sans({
   subsets: ["latin"],
@@ -29,13 +26,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       className={`${publicSans.variable} ${plexMono.variable}`}
     >
       <body className="min-h-full flex flex-col">
-        <AuthGate>
-        <Navbar />
-        <DashboardDataProvider>
-          <FilterBar />
-          {children}
-        </DashboardDataProvider>
-        </AuthGate>
+        <AppShell>{children}</AppShell>
         </body>
     </html>
   );

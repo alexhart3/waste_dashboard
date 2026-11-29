@@ -10,8 +10,8 @@ export class SignInRequiredError extends Error {}
 export class ServerOfflineError extends Error {}
 
 // Bound connection attempts so an unresponsive backend doesn't trap the login screen.
-export async function fetchBackend(path: string, options: RequestInit = {}): Promise<Response> {
-    const timeout = AbortSignal.timeout(8_000);
+export async function fetchBackend(path: string, options: RequestInit = {}, timeoutMs = 8_000): Promise<Response> {
+    const timeout = AbortSignal.timeout(timeoutMs);
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
     try {
         const response = await fetch(`${API_BASE_URL}${path}`, { ...options, signal });
