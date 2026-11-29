@@ -32,8 +32,8 @@ Backend setup:
 `GET /pickups/options` and `POST /pickups` are public form endpoints. A submission
 UUID is reused on retries to prevent duplicates.
 The save function is executable only by `service_role`; public database clients
-cannot call it. The public form always uses the real backend, independently of
-the dashboard's offline demo setting. Opening the dashboard after submitting
+cannot call it. The public form and dashboard use the live backend.
+Opening the dashboard after submitting
 loads the saved records. Incomplete services do not fulfill their selected schedule.
 
 The hosted API is `https://waste-dashboard-hcgx.vercel.app`. Set

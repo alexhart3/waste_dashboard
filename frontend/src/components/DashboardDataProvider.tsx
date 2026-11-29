@@ -1,7 +1,6 @@
 "use client";
 
 import { createContext, ReactNode, useContext, useEffect, useMemo, useState } from "react";
-import { createDemoData } from "@/lib/demoData";
 import { fetchDashboardData } from "@/lib/dashboardApi";
 import { CollectionCostRecord, DashboardPayload, ScheduleRecord } from "@/types/dashboard";
 import { PickupRecord, WasteStream } from "@/types/pickup";
@@ -30,7 +29,7 @@ const defaultFilters: DashboardFilters = {
 };
 
 type DashboardDataContextValue = {
-    dataSource: "loading" | "api" | "demo" | "error";
+    dataSource: "loading" | "api" | "error";
     filters: DashboardFilters;
     setFilters: (filters: DashboardFilters) => void;
     resetFilters: () => void;
@@ -59,9 +58,9 @@ function matchesDetails(
 }
 
 export function DashboardDataProvider({ children }: { children: ReactNode }) {
-    const { token, demoMode, signOut } = useAuth();
-    const [payload, setPayload] = useState<DashboardPayload>(() => demoMode ? createDemoData() : emptyPayload);
-    const [dataSource, setDataSource] = useState<"loading" | "api" | "demo" | "error">(demoMode ? "demo" : "loading");
+    const { token, signOut } = useAuth();
+    const [payload, setPayload] = useState<DashboardPayload>(emptyPayload);
+    const [dataSource, setDataSource] = useState<"loading" | "api" | "error">("loading");
     const [filters, setFilters] = useState(() => {
         const dates = payload.schedule.map((row) => dateOf(row.scheduledAt)).sort();
         return { ...defaultFilters, startDate: dates[0] ?? "", endDate: dates.at(-1) ?? "" };
@@ -69,7 +68,6 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
     const [attempt, setAttempt] = useState(0);
 
     useEffect(() => {
-        if (demoMode) return;
         const controller = new AbortController();
         fetchDashboardData(token, controller.signal)
             .then((data) => {
@@ -97,7 +95,7 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
             });
 
         return () => controller.abort();
-    }, [attempt, token, demoMode, signOut]);
+    }, [attempt, token, signOut]);
 
     const value = useMemo<DashboardDataContextValue>(() => {
         const inDateRange = (date: string) => {

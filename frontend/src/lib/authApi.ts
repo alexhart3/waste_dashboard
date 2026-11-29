@@ -1,11 +1,6 @@
 export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/+$/, "");
 export const SESSION_STORAGE_KEY = "waste-dashboard-session";
-export type AdminSession = { token: string; username: string; expiresAt: number; demo?: boolean };
-export const DEMO_MODE_STORAGE_KEY = "waste-dashboard-demo-mode";
-export const DEMO_SESSION_STORAGE_KEY = "waste-dashboard-demo-session";
-const DEMO_PREFIX = "demo-admin:";
-const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
-
+export type AdminSession = { token: string; username: string; expiresAt: number };
 export class SignInRequiredError extends Error {}
 export class ServerOfflineError extends Error {}
 
@@ -39,27 +34,11 @@ export async function signIn(username: string, password: string, signal?: AbortS
 
 export async function restoreSession(token: string, signal: AbortSignal): Promise<AdminSession> {
     // Demo and legacy offline markers are never backend authorization tokens.
-    if (token.startsWith(DEMO_PREFIX) || token.startsWith("offline-admin:")) throw new SignInRequiredError("Please sign in to load server data.");
+    if (token.startsWith("demo-admin:") || token.startsWith("offline-admin:")) throw new SignInRequiredError("Please sign in to load server data.");
     const response = await fetchBackend("/auth/session", {
         headers: { Authorization: `Bearer ${token}` }, signal, cache: "no-store",
     });
     if (response.status === 401) throw new SignInRequiredError("Your session has ended. Please sign in again.");
     if (!response.ok) throw new Error("Couldn’t check your saved sign-in. Please try again.");
     return { ...await response.json(), token };
-}
-
-export function signInDemo(username: string, password: string): AdminSession {
-    if (username !== "admin" || password !== "admin123") {
-        throw new SignInRequiredError("Incorrect username or password. Please try again.");
-    }
-    const expiresAt = Date.now() + SESSION_MS;
-    return { token: `${DEMO_PREFIX}${expiresAt}`, username: "admin", expiresAt, demo: true };
-}
-
-export function restoreDemoSession(token: string): AdminSession {
-    const expiresAt = Number(token.slice(DEMO_PREFIX.length));
-    if (!token.startsWith(DEMO_PREFIX) || !Number.isFinite(expiresAt) || expiresAt <= Date.now() || expiresAt > Date.now() + SESSION_MS) {
-        throw new SignInRequiredError("Your demo session has ended. Please sign in again.");
-    }
-    return { token, username: "admin", expiresAt, demo: true };
 }
