@@ -4,21 +4,18 @@ from datetime import datetime, timezone
 from typing import Literal, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile
 from postgrest import APIError
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from endpoints.dashboard import fetch_all_rows, normalize_stream
 from utils.registry import pickup_write_client
+from utils.pickup_photos import MAX_PHOTO_BYTES, upload_photo
 
 router = APIRouter(prefix="/pickups", tags=["pickups"])
 logger = logging.getLogger(__name__)
-
-
-class CostInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    month: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])-01$")
-    amount_cents: int = Field(strict=True, ge=0, le=2_147_483_647)
 
 
 class PickupInput(BaseModel):
@@ -33,9 +30,7 @@ class PickupInput(BaseModel):
     contamination_category_id: Optional[str] = Field(default=None, max_length=200)
     status: Literal["Completed", "Delayed", "Incomplete"] = "Completed"
     notes: Optional[str] = Field(default=None, max_length=5000)
-    photo_url: Optional[HttpUrl] = None
     schedule_id: Optional[int] = Field(default=None, gt=0)
-    cost: Optional[CostInput] = None
 
     @model_validator(mode="after")
     def validate_details(self):
@@ -73,7 +68,35 @@ def pickup_options():
 
 
 @router.post("", status_code=201)
-def submit_pickup(body: PickupInput):
+async def submit_pickup(request: Request):
+    length = request.headers.get("content-length", "")
+    if length.isdigit() and int(length) > MAX_PHOTO_BYTES + 64_000:
+        raise HTTPException(413, "Choose a photo up to 3 MB.")
+    photo = None
+    try:
+        if request.headers.get("content-type", "").startswith("multipart/form-data"):
+            async with request.form(max_files=1, max_fields=1, max_part_size=64_000) as form:
+                payload = form.get("entry")
+                if not isinstance(payload, str):
+                    raise HTTPException(422, "Collection details are missing.")
+                body = PickupInput.model_validate_json(payload)
+                uploaded = form.get("photo")
+                if uploaded is not None:
+                    if not isinstance(uploaded, UploadFile):
+                        raise HTTPException(422, "Choose a photo file.")
+                    photo = await uploaded.read(MAX_PHOTO_BYTES + 1)
+                    if len(photo) > MAX_PHOTO_BYTES:
+                        raise HTTPException(413, "Choose a photo up to 3 MB.")
+        else:
+            body = PickupInput.model_validate(await request.json())
+    except ValidationError as error:
+        raise HTTPException(422, detail=error.errors(include_context=False))
+    except ValueError:
+        raise HTTPException(422, "Collection details must be valid JSON.")
+    return await run_in_threadpool(save_collection, body, photo)
+
+
+def save_collection(body: PickupInput, photo=None):
     client = pickup_write_client()
     data = body.model_dump(mode="json")
     data["form_id"] = f"FORM-{body.submission_id}"
@@ -81,8 +104,14 @@ def submit_pickup(body: PickupInput):
     data["percent_full"] = 100 if body.fill_level == "overflow" else int(body.fill_level)
     data["is_overflow"] = body.fill_level == "overflow"
     try:
+        existing = client.table("fulfilled_pickups").select("form_id").eq("form_id", data["form_id"]).limit(1).execute().data
+        if existing:
+            return {"id": data["form_id"], "saved": True, "result": {"alreadySaved": True}}
+        data["photo_url"] = upload_photo(client, str(body.submission_id), photo) if photo is not None else None
         result = client.rpc("submit_dashboard_pickup", {"entry": data}).execute()
         return {"id": data["form_id"], "saved": True, "result": result.data}
+    except HTTPException:
+        raise
     except APIError as error:
         code = str(error.code)
         if code in {"P0001", "23503", "23514", "22007"}:

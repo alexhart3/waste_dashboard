@@ -1,6 +1,10 @@
 -- Apply once before enabling the collection form. All writes are atomic.
 -- Only the backend's service-role key can invoke this function.
 begin;
+-- Photos are uploaded/read by the backend only; the dashboard uses signed URLs.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('pickup-photos', 'pickup-photos', false, 3145728, array['image/jpeg'])
+on conflict (id) do nothing;
 -- Preserve the dashboard's current lookup/read access while preventing public writes.
 alter table public.dumpsters enable row level security;
 alter table public.fulfilled_pickups enable row level security;
@@ -50,12 +54,6 @@ begin
     update public.pickup_schedule_entries set
       form_id = form, is_fulfilled = entry->>'status' in ('Completed','Delayed'),
       driver_name = entry->>'driver_name' where id = schedule_id;
-  end if;
-  if entry->'cost' is not null and entry->'cost' <> 'null'::jsonb then
-    if bin.building_group is null then raise exception 'Bin has no building'; end if;
-    insert into public.collection_costs (id, building_group, cost_month, amount_cents, currency, description, is_demo)
-    values ('COST-' || form, bin.building_group, (entry->'cost'->>'month')::date,
-      (entry->'cost'->>'amount_cents')::integer, 'USD', 'Entered with collection form', false);
   end if;
   return jsonb_build_object('id', form, 'alreadySaved', false);
 end;

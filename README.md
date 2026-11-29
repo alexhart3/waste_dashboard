@@ -8,15 +8,19 @@ It is a standalone public form and does not require sign-in. The dashboard and
 records still require administrator sign-in. The form reads bins,
 contamination categories, and unfulfilled scheduled services from the database.
 Choose the exact scheduled service or leave the collection unscheduled.
-Overflowing saves a 100% fill level and an overflow flag. Optional costs are new
-building charges for a billing month, not a monthly total to repeat per pickup.
-Photos currently accept an existing HTTP/HTTPS URL rather than a file upload.
+Overflowing saves a 100% fill level and an overflow flag. Drivers do not enter
+collection costs. Photos are optional JPEG, PNG, or WebP uploads up to 3 MB.
+The backend verifies the image, strips metadata, and stores a resized JPEG in
+the private `pickup-photos` Supabase bucket. `photo_url` stores its stable
+`storage://pickup-photos/...` reference; the authenticated dashboard API returns
+one-hour signed viewing URLs. Legacy photo links remain supported.
 
 Backend setup:
 
 1. Apply `backend/pickup_submission.sql` in the project's Supabase SQL editor
    after the existing dashboard schema. It installs a transaction that saves
-   the pickup, selected schedule fulfillment, and optional cost together.
+   the pickup and selected schedule fulfillment together and creates the
+   private photo bucket. Reapply it when upgrading from the earlier cost form.
 2. Add `SUPABASE_SECRET_KEY` (or legacy `SUPABASE_SERVICE_ROLE_KEY`) to
    `backend/.env` and the deployed backend's environment. Keep this key on the
    backend only; never use a `NEXT_PUBLIC_` variable for it. Existing read keys

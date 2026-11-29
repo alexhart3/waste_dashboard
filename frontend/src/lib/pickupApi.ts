@@ -17,9 +17,7 @@ export type PickupSubmission = {
     contamination_category_id: string | null;
     status: string;
     notes: string | null;
-    photo_url: string | null;
     schedule_id: number | null;
-    cost: { month: string; amount_cents: number } | null;
 };
 
 async function readResponse(response: Response) {
@@ -41,10 +39,12 @@ export async function fetchPickupOptions(signal?: AbortSignal): Promise<PickupOp
     }, 30_000));
 }
 
-export async function savePickup(entry: PickupSubmission): Promise<{ id: string; saved: boolean }> {
+export async function savePickup(entry: PickupSubmission, photo: File | null = null): Promise<{ id: string; saved: boolean }> {
+    const body = new FormData();
+    body.append("entry", JSON.stringify(entry));
+    if (photo) body.append("photo", photo);
     return readResponse(await fetchBackend("/pickups", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(entry), cache: "no-store",
+        body, cache: "no-store",
     }, 30_000));
 }

@@ -4,7 +4,8 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException
 from postgrest import APIError
 
-from utils.registry import supabase
+from utils.registry import supabase, pickup_write_client
+from utils.pickup_photos import PREFIX as PHOTO_PREFIX, photo_view_urls
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 logger = logging.getLogger(__name__)
@@ -87,6 +88,13 @@ def get_dashboard_data():
     dumpsters = {row.get("id"): row for row in dumpster_data if row.get("id")}
     categories = {row["id"]: row["label"] for row in category_data}
     pickup_rows = [row for row in pickup_data if row.get("form_id")]
+    photo_refs = [row.get("photo_url") for row in pickup_rows]
+    signed_photos = {}
+    if any(isinstance(ref, str) and ref.startswith(PHOTO_PREFIX) for ref in photo_refs):
+        try:
+            signed_photos = photo_view_urls(pickup_write_client(), photo_refs)
+        except Exception:
+            logger.exception("Could not create collection photo viewing links")
     pickup_by_form_id = {str(row["form_id"]): row for row in pickup_rows}
 
     def dumpster_for(row):
@@ -101,7 +109,7 @@ def get_dashboard_data():
         fullness = row.get("percent_full")
         pickups.append({
             "id": pickup_public_id(row["form_id"]),
-            "photoUrl": row.get("photo_url"),
+            "photoUrl": signed_photos.get(row.get("photo_url")) if str(row.get("photo_url", "")).startswith(PHOTO_PREFIX) else row.get("photo_url"),
             "collectedAt": collected_at,
             "driver": clean_text(row.get("driver_name"), clean_text(row.get("employee_id"), "Unknown driver")),
             "building": clean_text(dumpster.get("building_group"), "Unknown building"),
