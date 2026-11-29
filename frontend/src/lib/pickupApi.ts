@@ -4,7 +4,6 @@ import { compressPickupPhoto } from "./compressPhoto";
 export type PickupOptions = {
     bins: { id: string; building: string | null; stream: string; containerSize: string | null }[];
     categories: { id: string; label: string }[];
-    schedule: { id: number; binId: string; scheduledAt: number; driver: string | null }[];
 };
 
 export type PickupSubmission = {

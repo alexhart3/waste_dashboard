@@ -52,19 +52,15 @@ def pickup_options():
     try:
         bins = fetch_all_rows("dumpsters", "id")
         categories = fetch_all_rows("contamination_categories", "id")
-        schedule = fetch_all_rows("pickup_schedule_entries", "id")
         return {
             "bins": [{"id": b["id"], "building": b.get("building_group"),
                       "stream": normalize_stream(b.get("waste_type"), b["id"]),
                       "containerSize": b.get("bin_size")} for b in bins],
             "categories": categories,
-            "schedule": [{"id": s["id"], "binId": s.get("dumpster_id"),
-                          "scheduledAt": s.get("scheduled_at"), "driver": s.get("driver_name")}
-                         for s in schedule if not s.get("is_fulfilled") and not s.get("form_id")],
         }
     except Exception:
         logger.exception("Could not load collection form options")
-        raise HTTPException(502, "Could not load bins and scheduled services. Please retry.")
+        raise HTTPException(502, "Could not load bins and contamination categories. Please retry.")
 
 
 @router.post("", status_code=201)

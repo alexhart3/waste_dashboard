@@ -10,10 +10,6 @@ function localTimeNow() {
     return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-function scheduledDate(value: number) {
-    return new Date(value < 100_000_000_000 ? value * 1000 : value).toLocaleString();
-}
-
 export default function LogPickupPage() {
     const [options, setOptions] = useState<PickupOptions | null>(null);
     const [attempt, setAttempt] = useState(0);
@@ -36,7 +32,7 @@ export default function LogPickupPage() {
             setOptions(data); setLoadError("");
         }).catch((reason: unknown) => {
             if (controller.signal.aborted) return;
-            setLoadError(reason instanceof Error ? reason.message : "Could not load bins and scheduled services. Please retry.");
+            setLoadError(reason instanceof Error ? reason.message : "Could not load bins and contamination categories. Please retry.");
         });
         return () => controller.abort();
     }, [attempt]);
@@ -68,7 +64,7 @@ export default function LogPickupPage() {
                 contaminated: contaminated === "yes",
                 contamination_category_id: contaminated === "yes" ? String(data.get("category")) : null,
                 status, notes: String(data.get("notes") ?? "").trim() || null,
-                schedule_id: data.get("schedule") ? Number(data.get("schedule")) : null,
+                schedule_id: null,
             };
         }
         saving.current = true; setPending(true); setLocked(true); setError("");
@@ -81,7 +77,6 @@ export default function LogPickupPage() {
     }
 
     const bin = options?.bins.find((item) => item.id === binId);
-    const schedules = options?.schedule.filter((item) => item.binId === binId) ?? [];
 
     return <main className="pickup-page">
         <p><Link href="/">Open dashboard</Link></p>
@@ -91,7 +86,7 @@ export default function LogPickupPage() {
                 <div className="pickup-actions"><Link className="btn" href="/records">View records</Link><Link className="btn" href="/">View dashboard</Link>
                     <button className="btn" onClick={() => { submission.current = null; setLocked(false); setSavedId(""); setBinId(""); setContaminated(""); setStatus("Completed"); setPhotoFile(null); setOptions(null); setAttempt((n) => n + 1); }}>Log another pickup</button></div>
             </section> : loadError ? <div className="pickup-notice" role="alert"><p>{loadError}</p><button className="btn" onClick={() => { setLoadError(""); setAttempt((n) => n + 1); }}>Retry loading</button></div>
-                : !options ? <p role="status">Loading bins and scheduled services…</p>
+                : !options ? <p role="status">Loading bins and contamination categories…</p>
                     : <form ref={formRef} onSubmit={submit} className="pickup-form" aria-busy={pending}>
                         <p className="pickup-help">Fields marked * are required. Dates and times use your device’s local timezone.</p>
                         <fieldset disabled={pending || locked}>
@@ -101,13 +96,10 @@ export default function LogPickupPage() {
                                     <option value="">Select a bin</option>{options.bins.map((item) => <option key={item.id} value={item.id}>{item.building ?? "Unknown building"} — {item.id} ({item.stream})</option>)}
                                 </select></label>
                                 {bin && <p className="pickup-bin-info pickup-full">{bin.building} · {bin.stream} · {bin.containerSize ?? "Size not recorded"}</p>}
-                                <label className="pickup-full">Scheduled service<select key={binId} name="schedule" disabled={!binId} defaultValue="">
-                                    <option value="">Unscheduled service — do not update a schedule</option>{schedules.map((item) => <option key={item.id} value={item.id}>{scheduledDate(item.scheduledAt)}{item.driver ? ` — ${item.driver}` : ""}</option>)}
-                                </select><span className="pickup-help">Select the exact service this collection fulfills.</span></label>
                                 <label>Driver name *<input name="driver" autoComplete="name" required maxLength={200} /></label>
                                 <label>Employee ID<input name="employee" maxLength={200} /></label>
                                 <label>Service date and time *<input name="collectedAt" type="datetime-local" required /></label>
-                                <label>Service status *<select name="status" value={status} onChange={(e) => setStatus(e.target.value)}><option>Completed</option><option>Delayed</option><option>Incomplete</option></select><span className="pickup-help">Delayed means collected late. Incomplete leaves the scheduled service unfulfilled.</span></label>
+                                <label>Service status *<select name="status" value={status} onChange={(e) => setStatus(e.target.value)}><option>Completed</option><option>Delayed</option><option>Incomplete</option></select><span className="pickup-help">Delayed means collected late. Incomplete means collection was not finished.</span></label>
                             </div>
                         </fieldset>
                         <fieldset disabled={pending || locked}>

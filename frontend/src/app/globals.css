@@ -642,6 +642,50 @@ tbody tr:hover td {
   width: 100%;
   height: 100%;
 }
+.photo-trigger {
+  padding: 0;
+  cursor: zoom-in;
+}
+.photo-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.photo-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(720px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.photo-dialog::backdrop {
+  background: rgba(0, 0, 0, .65);
+}
+.photo-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+.photo-dialog-header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+.photo-dialog-image {
+  display: block;
+  width: 100%;
+  max-height: min(70dvh, 640px);
+  object-fit: contain;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
 .tag {
   display: inline-flex;
   align-items: center;

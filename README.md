@@ -5,9 +5,9 @@ SacState Office of Sustainability dumpster pickup dashboard.
 
 Open **Log pickup** (`/log-pickup`) directly or from the dashboard navigation.
 It is a standalone public form and does not require sign-in. The dashboard and
-records still require administrator sign-in. The form reads bins,
-contamination categories, and unfulfilled scheduled services from the database.
-Choose the exact scheduled service or leave the collection unscheduled.
+records still require administrator sign-in. The form reads bins and
+contamination categories from the database. Drivers do not select a scheduled
+service; form submissions record the collection without changing schedule entries.
 Overflowing saves a 100% fill level and an overflow flag. Drivers do not enter
 collection costs. Photos are optional JPG/JPEG, PNG, or WebP selections up to
 25 MB. The browser resizes them to a maximum edge of 1600 pixels and compresses
