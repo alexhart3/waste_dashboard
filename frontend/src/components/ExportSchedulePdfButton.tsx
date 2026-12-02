@@ -19,6 +19,7 @@ export default function ExportSchedulePdfButton({ maxLiftsPerDay }: { maxLiftsPe
         const onEdit = () => setMessage("");
         document.addEventListener("sps-ready", onReady);
         document.addEventListener("sps-schedule-change", onEdit);
+        if (findWidget()?.ready) onReady();
         return () => {
             document.removeEventListener("sps-ready", onReady);
             document.removeEventListener("sps-schedule-change", onEdit);

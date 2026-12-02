@@ -57,3 +57,14 @@ test('PDF filenames are safe and mark demo exports', () => {
     assert.equal(reportFilename({ ...filters, building: 'The WELL / Union' }, true), 'demo-waste-report_The-WELL-Union_2026-09-01_2026-10-31.pdf');
     assert.equal(reportFilename({ ...filters, startDate: '', endDate: '' }, false), 'waste-report_all-locations_all-dates_latest.pdf');
 });
+
+test('future services and linked pickups are excluded from missed totals and follow-ups', () => {
+    const model = buildReportModel({ pickups: [], schedule: [
+        scheduled({ id: 'past', fulfilled: false, pickupId: null }),
+        scheduled({ id: 'linked', fulfilled: false, pickupId: 'PU-1' }),
+        scheduled({ id: 'future', scheduledAt: '2027-01-01T12:00:00Z', fulfilled: false, pickupId: null }),
+    ], costs: [], filters, generatedAt, demo: false });
+    assert.equal(model.totals.missed, 1);
+    assert.equal(model.followUps.length, 1);
+    assert.equal(model.totals.completionRate, 0.5);
+});

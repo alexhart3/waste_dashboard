@@ -489,7 +489,8 @@
         const tr = h('tr', { class: edited ? 'edited' : null });
         const redraw = () => { const n = rowEl(r); tr.replaceWith(n); };
         const toggle = (day, on) => {
-          const next = new Set(this.daysOf(r)); on ? next.add(day) : next.delete(day);
+          const next = new Set(this.daysOf(r));
+          if (on) next.add(day); else next.delete(day);
           this.assign.set(keyOf(r), order([...next]));
           redraw(); this._changed(r);
         };

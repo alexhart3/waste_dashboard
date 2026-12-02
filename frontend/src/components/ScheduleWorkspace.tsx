@@ -10,6 +10,7 @@ import { SignInRequiredError } from "@/lib/authApi";
 import { sameSchedule, scheduleApi, type SavedSchedule, type ScheduleAssignment } from "@/lib/scheduleApi";
 import { matchUpload, type Service, type UploadResult } from "@/lib/scheduleUpload";
 import { readSpreadsheet } from "@/lib/readSpreadsheet";
+import { resolvedSchedule } from "@/lib/scheduleState";
 
 type Widget = HTMLElement & {
     ready?: boolean;
@@ -17,7 +18,7 @@ type Widget = HTMLElement & {
     getSchedule?: () => { key: string; days: string[] }[];
     setSchedule?: (list: ScheduleAssignment[]) => number;
 };
-type Banner = { tone: "good" | "warn" | "crit"; text: string; action?: "load-team" | "crew" } | null;
+type Banner = { tone: "good" | "warn" | "crit"; text: string; action?: "load-team" | "crew" | "retry-team" } | null;
 
 const LOCAL_KEY = "sac-pickup-schedule"; // where the widget keeps this browser's edits
 const findWidget = () => document.querySelector<Widget>("sac-pickup-schedule");
@@ -45,6 +46,7 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
     const [busy, setBusy] = useState(false);
     const [banner, setBanner] = useState<Banner>(null);
     const [upload, setUpload] = useState<Upload | null>(null);
+    const [loadAttempt, setLoadAttempt] = useState(0);
     const fileInput = useRef<HTMLInputElement>(null);
     const baseline = useRef<ScheduleAssignment[] | null>(null); // what "no unsaved changes" means
     const applying = useRef(false);
@@ -60,9 +62,13 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
         const controller = new AbortController();
         scheduleApi.get(token, controller.signal)
             .then((saved) => setTeam(saved))
-            .catch((e) => { if (!controller.signal.aborted) { setTeam(null); fail(e); } });
+            .catch((e) => {
+                if (controller.signal.aborted) return;
+                if (e instanceof SignInRequiredError) { signOut(); return; }
+                setBanner({ tone: "crit", text: `${e instanceof Error ? e.message : "Could not load the team schedule."} Retry before saving changes.`, action: "retry-team" });
+            });
         return () => controller.abort();
-    }, [token, fail]);
+    }, [token, signOut, loadAttempt]);
 
     // widget events: ready, and every edit
     useEffect(() => {
@@ -74,6 +80,7 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
         };
         document.addEventListener("sps-ready", onReady);
         document.addEventListener("sps-schedule-change", onEdit);
+        if (findWidget()?.ready) onReady();
         return () => {
             document.removeEventListener("sps-ready", onReady);
             document.removeEventListener("sps-schedule-change", onEdit);
@@ -84,8 +91,8 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
         const el = findWidget();
         if (!el?.setSchedule) return;
         applying.current = true;
-        try { el.setSchedule(saved.assignments); } finally { applying.current = false; }
-        baseline.current = saved.assignments;
+        try { el.setSchedule(resolvedSchedule(modelDays(el), saved.assignments)); } finally { applying.current = false; }
+        baseline.current = current(el);
         setDirty(false);
     }, []);
 
@@ -101,12 +108,13 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
             return;
         }
         const mine = current(el);
-        if (sameSchedule(mine, team.assignments)) {
-            baseline.current = team.assignments;
+        const teamDays = resolvedSchedule(modelDays(el), team.assignments);
+        if (sameSchedule(mine, teamDays)) {
+            baseline.current = teamDays;
             setDirty(false);
             setBanner({ tone: "good", text: `Showing the team schedule saved ${when(team.saved_at)}.` });
-        } else if ((localSavedAt() ?? "") > (team.saved_at ?? "")) {
-            baseline.current = team.assignments;
+        } else if (Date.parse(localSavedAt() ?? "") > Date.parse(team.saved_at ?? "")) {
+            baseline.current = teamDays;
             setDirty(true);
             setBanner({ tone: "warn", text: `This browser has changes made after the team schedule was saved (${when(team.saved_at)}). Save them for the team, or load the team schedule.`, action: "load-team" });
         } else {
@@ -147,23 +155,27 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
 
     async function save() {
         const el = findWidget();
-        if (!el || busy) return;
+        if (!el || busy || team === undefined) return;
         setBusy(true);
         setBanner({ tone: "good", text: "Saving the schedule and re-planning crew routes…" });
         try {
             const result = await scheduleApi.save(token, current(el));
             setTeam(result.saved);
-            baseline.current = result.saved.assignments;
-            setDirty(false);
+            baseline.current = resolvedSchedule(modelDays(el), result.saved.assignments);
+            const newerEdits = !sameSchedule(current(el), baseline.current);
+            setDirty(newerEdits);
             const r = result.routes;
             const routes = r
                 ? ` Crew routes re-planned: ${r.stops - r.unstaffed_stops} of ${r.stops} stops covered` +
                   `${r.unstaffed_stops ? `, ${r.unstaffed_stops} with nobody available` : ""}` +
                   `${r.overtime_lifts ? `, ${r.overtime_lifts} overtime lifts` : ""}.`
-                : " Add your crew on the Crew page to plan routes from it.";
+                : result.planning_error ? ` The schedule was saved, but routes could not be updated: ${result.planning_error} Open Crew to retry route assignment.`
+                    : " Add your crew on the Crew page to plan routes from it.";
             setBanner({
-                tone: r && r.unstaffed_stops ? "warn" : "good",
-                text: `Saved for the team: ${result.changed_from_model} of ${result.services} services differ from the model's recommended days.${routes}`,
+                tone: newerEdits || result.not_in_data || result.planning_error || (r && r.unstaffed_stops) ? "warn" : "good",
+                text: `Saved for the team: ${result.changed_from_model} of ${result.services} services differ from the model's recommended days.${routes}`
+                    + (newerEdits ? " Newer edits are still unsaved." : "")
+                    + (result.not_in_data ? ` ${result.not_in_data} services were not found in the server's current data; update the backend schedule data.` : ""),
                 action: "crew",
             });
         } catch (e) {
@@ -188,7 +200,7 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
                         Upload schedule
                     </button>
                     <button className="filter-reset export-button" type="button" onClick={() => void save()}
-                        disabled={busy || !widgetReady || (!dirty && team !== null)}
+                        disabled={busy || !widgetReady || team === undefined || (!dirty && team !== null)}
                         title={!dirty && team ? "No changes since the team schedule was saved" : "Save these days for everyone and re-plan crew routes"}>
                         {busy ? "Saving…" : "Save schedule"}
                     </button>
@@ -199,6 +211,7 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
                 {banner && (
                     <p className={`crew-banner ${banner.tone}`} role={banner.tone === "crit" ? "alert" : "status"}>
                         {banner.text}{" "}
+                        {banner.action === "retry-team" && <button className="btn" type="button" onClick={() => { setBanner(null); setLoadAttempt((value) => value + 1); }}>Retry loading</button>}
                         {banner.action === "load-team" && team && (
                             <button className="auth-text-button" type="button" onClick={() => { applyTeam(team); setBanner({ tone: "good", text: "Loaded the team schedule." }); }}>
                                 Load team schedule

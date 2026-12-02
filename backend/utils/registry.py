@@ -26,7 +26,7 @@ def pickup_write_client():
     from fastapi import HTTPException
     secret = os.getenv("SUPABASE_SECRET_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
     if not secret:
-        raise HTTPException(503, "Collection saving is not configured. Set SUPABASE_SECRET_KEY on the backend.")
+        raise HTTPException(503, "Database writes are not configured. Set SUPABASE_SECRET_KEY on the backend.")
     return create_client(url, secret, options=SyncClientOptions(
         httpx_client=httpx.Client(http2=False, timeout=30.0)))
 

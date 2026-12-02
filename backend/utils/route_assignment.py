@@ -52,7 +52,7 @@ def load_schedule(path: str | Path) -> dict:
     """The model output exported by waste-optimization (src/export_dashboard.py)."""
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
-    if not isinstance(data.get("schedule"), list):
+    if not isinstance(data, dict) or not isinstance(data.get("schedule"), list):
         raise ValueError(f"{path} has no schedule list")
     return data
 
@@ -139,8 +139,9 @@ def _digest(obj) -> str:
 
 def data_version(schedule: dict) -> str:
     """Changes whenever the recommended days or containers change, i.e. when new data is exported."""
-    return _digest([(r["key"] if "key" in r else f"{r['account']}-{r['stream']}", r.get("recommended_days"), r.get("containers"),
-                     r.get("time_window")) for r in schedule["schedule"]])
+    return _digest(sorted((service_key(r), r.get("recommended_days"), r.get("containers"),
+                           r.get("time_window"), r.get("location"), r.get("stream"), r.get("category"), r.get("size"))
+                          for r in schedule["schedule"]))
 
 
 def workers_version(workers: list[dict]) -> str:

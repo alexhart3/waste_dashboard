@@ -59,7 +59,8 @@ The dashboard filters are hidden on the Schedule and Crew pages because they don
 
 1. Run `backend/crew_schema.sql` in the Supabase SQL editor (creates `crew_workers`, `crew_route_plans` and `pickup_schedules`; safe to run again after updates).
 2. `pip install -r backend/requirements.txt` (adds `ortools`).
-3. The API reads the schedule from `frontend/public/pickup/pickup-data.json`. If the backend is deployed without the frontend folder, set `PICKUP_DATA_PATH` to where that file is.
+3. Configure `SUPABASE_SECRET_KEY` on the backend. Crew and Schedule tables are private; a publishable key cannot read or write them.
+4. The API reads `frontend/public/pickup/pickup-data.json` locally and falls back to the committed `backend/data/pickup-data.json` when deployed without the frontend folder. `PICKUP_DATA_PATH` overrides both paths. After updating model data, run `python backend/sync_schedule_data.py` and commit the refreshed snapshot before deploying the backend.
 
 Routes re-assign by themselves: saving a worker or the team schedule re-solves them, and opening the Crew page after new schedule data arrives re-solves them once. The Crew page plans from the team schedule saved on the Schedule tab; services nobody has saved use the model's recommended days. Saved days are matched on account number and waste stream, so they still apply after new client data.
 
@@ -73,9 +74,19 @@ From the `waste-optimization` project:
 
 It re-runs the model, copies the new `pickup-data.json` and schedule widget into `frontend/public/pickup/`, lists which services' days changed. Deploy, and the live routes update the next time someone opens the Crew page.
 
+Before deploying a backend-only project, refresh and verify its schedule snapshot:
+
+```bash
+python backend/sync_schedule_data.py
+python backend/sync_schedule_data.py --check
+```
+
 ## Running the frontend
 
 Needs Node.js 20.9 or newer (Next.js 16).
+For a fresh backend installation, use Python 3.10 or newer (3.12 recommended)
+and install `backend/requirements.txt`. Restart running dev servers after updating
+Next.js dependencies; an old server process cannot use the new runtime files.
 
 ## Backend tests
 

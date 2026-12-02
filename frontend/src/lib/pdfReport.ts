@@ -86,7 +86,11 @@ function median(values: number[]): number | null {
     return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
-function stats(name: string, pickups: PickupRecord[], schedule: ScheduleRecord[], costCents: number): GroupStats {
+function missedService(service: ScheduleRecord, now: number) {
+    return !service.fulfilled && !service.pickupId && new Date(service.scheduledAt).getTime() <= now;
+}
+
+function stats(name: string, pickups: PickupRecord[], schedule: ScheduleRecord[], costCents: number, now: number): GroupStats {
     const done = pickups.filter((p) => p.status !== "Missed");
     const readings = done.map((p) => p.fullness).filter((f): f is number => f !== null);
     const contaminated = done.filter((p) => p.contaminated).length;
@@ -94,7 +98,7 @@ function stats(name: string, pickups: PickupRecord[], schedule: ScheduleRecord[]
         name,
         pickups: done.length,
         scheduled: schedule.length,
-        missed: schedule.filter((s) => !s.fulfilled).length + pickups.filter((p) => p.status === "Missed").length,
+        missed: schedule.filter((s) => missedService(s, now)).length,
         avgFullness: readings.length ? readings.reduce((a, b) => a + b, 0) / readings.length : null,
         excess: readings.filter((f) => f < EXCESS_BELOW).length,
         overflows: done.filter((p) => p.overflow).length,
@@ -119,15 +123,17 @@ export function buildReportModel(input: ReportInput): ReportModel {
     const costBy = (building: string) => periodCosts.filter((c) => c.building === building).reduce((a, c) => a + c.amountCents, 0);
     const costTotalCents = periodCosts.reduce((a, c) => a + c.amountCents, 0);
 
-    const totals = stats("All", pickups, schedule, costTotalCents);
-    const completionRate = schedule.length ? schedule.filter((s) => s.fulfilled).length / schedule.length : null;
+    const now = generatedAt.getTime();
+    const totals = stats("All", pickups, schedule, costTotalCents, now);
+    const due = schedule.filter((service) => new Date(service.scheduledAt).getTime() <= now);
+    const completionRate = due.length ? due.filter((service) => service.fulfilled || service.pickupId).length / due.length : null;
 
-    const streams = STREAMS.map((s) => stats(s, pickups.filter((p) => p.stream === s), schedule.filter((r) => r.stream === s), 0))
+    const streams = STREAMS.map((s) => stats(s, pickups.filter((p) => p.stream === s), schedule.filter((r) => r.stream === s), 0, now))
         .filter((g) => g.pickups || g.scheduled);
 
     const buildingNames = [...new Set([...pickups.map((p) => p.building), ...schedule.map((s) => s.building), ...periodCosts.map((c) => c.building)])].sort();
     const buildings = buildingNames
-        .map((b) => stats(b, pickups.filter((p) => p.building === b), schedule.filter((s) => s.building === b), costBy(b)))
+        .map((b) => stats(b, pickups.filter((p) => p.building === b), schedule.filter((s) => s.building === b), costBy(b), now))
         .sort((a, b) => b.costCents - a.costCents || b.pickups - a.pickups || a.name.localeCompare(b.name));
 
     const costByMonth = costMonths.map((month) => ({
@@ -168,7 +174,7 @@ export function buildReportModel(input: ReportInput): ReportModel {
     // Follow-ups: missed services, overflows, contamination, incomplete or delayed pickups.
     const followUps: FollowUp[] = [];
     for (const s of schedule) {
-        if (!s.fulfilled) followUps.push({ when: s.scheduledAt, building: s.building, binId: s.binId, stream: s.stream, issue: "Missed", driver: s.driver, photoUrl: null });
+        if (missedService(s, now)) followUps.push({ when: s.scheduledAt, building: s.building, binId: s.binId, stream: s.stream, issue: "Missed", driver: s.driver, photoUrl: null });
     }
     for (const p of pickups) {
         const issues = [

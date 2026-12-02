@@ -75,7 +75,7 @@ export const crewApi = {
     removeWorker: (token: string, id: string) => call<unknown>(token, `/crew/workers/${encodeURIComponent(id)}`, { method: "DELETE" }),
     /** Add/update many workers (an uploaded staff list) and re-plan once; can take a few seconds. */
     importWorkers: (token: string, workers: (WorkerInput & { id?: string })[], deactivate: string[]) =>
-        call<{ added: number; updated: number; deactivated: number; workers: Worker[]; plan: RoutePlan | null }>(
+        call<{ added: number; updated: number; deactivated: number; workers: Worker[]; plan: RoutePlan | null; planning_error?: string | null }>(
             token, "/crew/workers/import", { method: "POST", body: JSON.stringify({ workers, deactivate }) }, 45_000),
     routes: (token: string, signal?: AbortSignal) => call<RouteStatus>(token, "/crew/routes", { signal }),
     // The solver runs for up to ~8 s on the server; allow for that plus the network.

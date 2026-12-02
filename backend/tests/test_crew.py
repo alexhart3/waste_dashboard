@@ -100,7 +100,7 @@ class ApiTestBase(unittest.TestCase):
         app.dependency_overrides[require_admin] = lambda: {"username": "test-admin"}
         self.addCleanup(app.dependency_overrides.pop, require_admin, None)
         self.db = FakeSupabase()
-        p = patch.object(crew, "supabase", self.db)
+        p = patch.object(crew, "database", return_value=self.db)
         p.start()
         self.addCleanup(p.stop)
         self.tmp = tempfile.TemporaryDirectory()
@@ -151,7 +151,9 @@ class CrewApiTests(ApiTestBase):
         # renaming does not change routes; changing days does
         edit = {"name": "Ana Lopez", "streams": ana["streams"], "days": ana["days"], "max_lifts_per_shift": 40}
         self.client.put(f"/crew/workers/{ana['id']}", json=edit)
-        self.assertFalse(self.client.get("/crew/routes").json()["stale"])
+        renamed = self.client.get("/crew/routes").json()
+        self.assertFalse(renamed["stale"])
+        self.assertIn("Ana Lopez", [worker["name"] for worker in renamed["plan"]["workers"]])
         self.client.put(f"/crew/workers/{ana['id']}", json={**edit, "days": ["MON"]})
         self.assertEqual(self.client.get("/crew/routes").json()["reasons"], ["crew"])
         self.client.post("/crew/routes/assign")
@@ -191,6 +193,23 @@ class CrewApiTests(ApiTestBase):
         r = self.client.get("/crew/routes")
         self.assertEqual(r.status_code, 503)
         self.assertIn("PICKUP_DATA_PATH", r.json()["detail"])
+
+    def test_deployment_without_frontend_folder_uses_bundled_schedule(self):
+        with patch.dict(os.environ, {"PICKUP_DATA_PATH": ""}), patch.object(crew, "DEFAULT_SCHEDULE", Path(self.tmp.name) / "missing.json"):
+            self.assertEqual(crew.schedule_path(), crew.BUNDLED_SCHEDULE)
+            self.assertTrue(crew.load_model_schedule()["schedule"])
+
+    def test_bundled_schedule_matches_the_frontend_export(self):
+        if not crew.DEFAULT_SCHEDULE.exists():
+            self.skipTest("Backend-only checkout")
+        self.assertEqual(crew.DEFAULT_SCHEDULE.read_bytes(), crew.BUNDLED_SCHEDULE.read_bytes(),
+                         "Run python backend/sync_schedule_data.py after changing model data")
+
+    def test_removing_last_active_worker_does_not_return_old_route_assignments(self):
+        worker = self.add("Ana", ["Landfill", "Recycling", "Compost"])
+        self.client.post("/crew/routes/assign")
+        self.client.delete(f"/crew/workers/{worker['id']}")
+        self.assertIsNone(self.client.get("/crew/routes").json()["plan"])
 
 
 if __name__ == "__main__":
@@ -246,6 +265,22 @@ class ScheduleApiTests(ApiTestBase):
 
     def test_nothing_saved_means_the_model_days(self):
         self.assertIsNone(self.client.get("/schedule").json()["saved"])
+
+    def test_duplicate_services_are_rejected_before_saving(self):
+        response = self.client.post("/schedule", json={"assignments": [
+            {"key": "5-Trash", "days": ["MON"]}, {"key": "5-Trash", "days": ["TUE"]},
+        ]})
+        self.assertEqual(response.status_code, 422)
+        self.assertNotIn(crew.SCHEDULES, self.db.store)
+
+    def test_route_failure_reports_schedule_saved_and_keeps_the_new_days(self):
+        from fastapi import HTTPException
+        self.add("Ana", ["Landfill"])
+        with patch.object(crew, "assign_and_save", side_effect=HTTPException(503, "Solver unavailable")):
+            response = self.client.post("/schedule", json={"assignments": [{"key": "5-Trash", "days": ["TUE"]}]})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["planning_error"], "Solver unavailable")
+        self.assertEqual(self.client.get("/schedule").json()["saved"]["assignments"][0]["days"], ["TUE"])
 
     def test_save_without_a_crew_just_saves(self):
         r = self.client.post("/schedule", json={"assignments": [{"key": "5-Trash", "days": ["tue"]}, {"key": "1-Trash", "days": ["MON", "WED", "FRI"]}]})

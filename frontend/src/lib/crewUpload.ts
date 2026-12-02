@@ -133,7 +133,11 @@ export function matchCrewUpload(sheets: { name?: string; rows: Cell[][] }[], cre
 
 function readRows(sheet: { name?: string; rows: Cell[][] }, h: number, c: Columns, crew: ExistingWorker[]): CrewUploadResult {
     const byId = new Map(crew.filter((w) => w.employee_id).map((w) => [w.employee_id!.trim().toLowerCase(), w]));
-    const byName = new Map(crew.map((w) => [personKey(w.name), w]));
+    const byName = new Map<string, ExistingWorker[]>();
+    for (const worker of crew) {
+        const key = personKey(worker.name);
+        byName.set(key, [...(byName.get(key) ?? []), worker]);
+    }
     const seen = new Map<string, CrewRow>(); // last row wins per person
     const problems: CrewUploadResult["problems"] = [];
     let rows = 0;
@@ -179,9 +183,23 @@ function readRows(sheet: { name?: string; rows: Cell[][] }, h: number, c: Column
     const fmt = (xs: string[]) => xs.join(", ") || "none";
     const fmtDays = (xs: string[]) => xs.map((d) => d[0] + d.slice(1).toLowerCase()).join(" ") || "none";
     for (const row of seen.values()) {
-        const existing = (row.employee_id && byId.get(row.employee_id.toLowerCase())) || byName.get(personKey(row.name)) || null;
+        const idMatch = row.employee_id ? byId.get(row.employee_id.toLowerCase()) : null;
+        const nameMatches = byName.get(personKey(row.name)) ?? [];
+        if (!idMatch && nameMatches.length > 1) {
+            problems.push({ row: row.row, text: row.name, reason: "More than one worker has this name. Supply the matching employee ID." });
+            nameMatches.forEach((worker) => matchedIds.add(worker.id));
+            continue;
+        }
+        const existing = idMatch || nameMatches[0] || null;
+        if (existing && row.employee_id && existing.employee_id && existing.employee_id.toLowerCase() !== row.employee_id.toLowerCase()) {
+            problems.push({ row: row.row, text: row.name, reason: "This name matches a worker with a different employee ID. Check the ID before importing." });
+            matchedIds.add(existing.id);
+            continue;
+        }
         if (!existing) { added.push({ row, existing: null, changes: [] }); continue; }
         matchedIds.add(existing.id);
+        if (!row.employee_id) row.employee_id = existing.employee_id;
+        if (c.active === undefined) row.active = existing.active;
         const changes: string[] = [];
         // same name apart from capitals or spacing: keep the crew's spelling
         if (personKey(existing.name) !== personKey(row.name)) changes.push(`name ${existing.name} → ${row.name}`);

@@ -1,6 +1,7 @@
 """Crew list and OR-Tools route assignment for the Crew page."""
 import logging
 import os
+import copy
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -10,18 +11,20 @@ from postgrest import APIError
 from pydantic import BaseModel, Field, field_validator
 
 from utils import route_assignment as ra
-from utils.registry import supabase
+from utils.registry import pickup_write_client as database
 
 router = APIRouter(prefix="/crew", tags=["crew"])
 logger = logging.getLogger(__name__)
 
 WORKERS, PLANS, SCHEDULES = "crew_workers", "crew_route_plans", "pickup_schedules"
 DEFAULT_SCHEDULE = Path(__file__).resolve().parents[2] / "frontend" / "public" / "pickup" / "pickup-data.json"
+BUNDLED_SCHEDULE = Path(__file__).resolve().parents[1] / "data" / "pickup-data.json"
 
 
 def schedule_path() -> Path:
     """The model's schedule (exported by waste-optimization). Override with PICKUP_DATA_PATH."""
-    return Path(os.getenv("PICKUP_DATA_PATH") or DEFAULT_SCHEDULE)
+    configured = os.getenv("PICKUP_DATA_PATH")
+    return Path(configured) if configured else DEFAULT_SCHEDULE if DEFAULT_SCHEDULE.exists() else BUNDLED_SCHEDULE
 
 
 def load_model_schedule():
@@ -84,19 +87,22 @@ def run(query, what: str):
         if "does not exist" in str(error) or getattr(error, "code", "") in ("42P01", "PGRST205"):
             raise HTTPException(503, "Crew tables are missing. Run backend/crew_schema.sql in Supabase.")
         raise HTTPException(502, f"Couldn’t {what}. Please try again.")
+    except Exception:
+        logger.exception("Crew database request failed during %s", what)
+        raise HTTPException(502, f"Couldn’t {what}. Please try again.")
 
 
 def list_workers():
-    return run(supabase.table(WORKERS).select("*").order("name"), "load the crew")
+    return run(database().table(WORKERS).select("*").order("name"), "load the crew")
 
 
 def latest_plan():
-    rows = run(supabase.table(PLANS).select("*").order("id", desc=True).limit(1), "load the route plan")
+    rows = run(database().table(PLANS).select("*").order("id", desc=True).limit(1), "load the route plan")
     return rows[0] if rows else None
 
 
 def latest_saved_schedule():
-    rows = run(supabase.table(SCHEDULES).select("*").order("id", desc=True).limit(1), "load the saved schedule")
+    rows = run(database().table(SCHEDULES).select("*").order("id", desc=True).limit(1), "load the saved schedule")
     return rows[0] if rows else None
 
 
@@ -111,7 +117,7 @@ def assign_and_save(schedule, workers):
         plan = ra.assign_routes(workers, schedule, previous=previous["plan"] if previous else None)
     except RuntimeError as error:
         raise HTTPException(500, str(error))
-    run(supabase.table(PLANS).insert({"data_version": plan["data_version"], "workers_version": plan["workers_version"],
+    run(database().table(PLANS).insert({"data_version": plan["data_version"], "workers_version": plan["workers_version"],
                                       "plan": plan}), "save the route plan")
     return plan
 
@@ -134,14 +140,14 @@ def get_workers():
 
 @router.post("/workers", status_code=201)
 def add_worker(body: WorkerIn):
-    rows = run(supabase.table(WORKERS).insert(body.model_dump()), "add the worker")
+    rows = run(database().table(WORKERS).insert(body.model_dump()), "add the worker")
     return {"worker": rows[0] if rows else None}
 
 
 @router.put("/workers/{worker_id}")
 def update_worker(worker_id: str, body: WorkerIn):
     data = {**body.model_dump(), "updated_at": datetime.now(timezone.utc).isoformat()}
-    rows = run(supabase.table(WORKERS).update(data).eq("id", worker_id), "save the worker")
+    rows = run(database().table(WORKERS).update(data).eq("id", worker_id), "save the worker")
     if not rows:
         raise HTTPException(404, "That worker no longer exists.")
     return {"worker": rows[0]}
@@ -149,7 +155,7 @@ def update_worker(worker_id: str, body: WorkerIn):
 
 @router.delete("/workers/{worker_id}")
 def remove_worker(worker_id: str):
-    rows = run(supabase.table(WORKERS).delete().eq("id", worker_id), "remove the worker")
+    rows = run(database().table(WORKERS).delete().eq("id", worker_id), "remove the worker")
     if not rows:
         raise HTTPException(404, "That worker no longer exists.")
     return {"removed": worker_id}
@@ -169,6 +175,9 @@ def import_workers(body: CrewImport):
     """Add and update many workers at once (an uploaded staff list), then re-plan routes once."""
     if not body.workers and not body.deactivate:
         raise HTTPException(422, "Nothing to import.")
+    ids = [worker.id for worker in body.workers if worker.id]
+    if len(ids) != len(set(ids)) or set(ids) & set(body.deactivate):
+        raise HTTPException(422, "A worker cannot appear twice or be updated and deactivated in the same import.")
     existing = {w["id"]: w for w in list_workers()}
     missing = [w.id for w in body.workers if w.id and w.id not in existing] + [i for i in body.deactivate if i not in existing]
     if missing:
@@ -178,20 +187,25 @@ def import_workers(body: CrewImport):
     for w in body.workers:
         data = w.model_dump(exclude={"id"})
         if w.id:
-            run(supabase.table(WORKERS).update({**data, "updated_at": now}).eq("id", w.id), "save a worker")
+            run(database().table(WORKERS).update({**data, "updated_at": now}).eq("id", w.id), "save a worker")
             updated += 1
         else:
-            run(supabase.table(WORKERS).insert(data), "add a worker")
+            run(database().table(WORKERS).insert(data), "add a worker")
             added += 1
     for wid in body.deactivate:
         if existing[wid].get("active", True):
-            run(supabase.table(WORKERS).update({"active": False, "updated_at": now}).eq("id", wid), "update a worker")
+            run(database().table(WORKERS).update({"active": False, "updated_at": now}).eq("id", wid), "update a worker")
             deactivated += 1
 
     workers = list_workers()
-    plan = assign_and_save(load_schedule(), workers) if any(w.get("active", True) for w in workers) else None
+    plan, planning_error = None, None
+    if any(w.get("active", True) for w in workers):
+        try:
+            plan = assign_and_save(load_schedule(), workers)
+        except HTTPException as error:
+            planning_error = str(error.detail)
     return {"added": added, "updated": updated, "deactivated": deactivated, "workers": workers,
-            "plan": plan, "routes": None if plan is None else plan["totals"]}
+            "plan": plan, "routes": None if plan is None else plan["totals"], "planning_error": planning_error}
 
 
 @router.get("/routes")
@@ -199,8 +213,19 @@ def get_routes():
     """The current plan, and whether it is out of date (new schedule data, or the crew changed since)."""
     schedule = load_schedule()
     row = latest_plan()
-    reasons = stale_reasons(row, schedule, list_workers())
-    return {"plan": row["plan"] if row else None, "stale": bool(reasons), "reasons": reasons,
+    workers = list_workers()
+    reasons = stale_reasons(row, schedule, workers)
+    plan = copy.deepcopy(row["plan"]) if row else None
+    if plan:
+        names = {str(w["id"]): w["name"] for w in workers}
+        for sheet in plan.get("workers", []):
+            sheet["name"] = names.get(sheet["worker_id"], sheet["name"])
+        for route in plan.get("routes", []):
+            for driver in route["drivers"]:
+                driver["name"] = names.get(driver["worker_id"], driver["name"])
+        if not any(w.get("active", True) for w in workers):
+            plan = None
+    return {"plan": plan, "stale": bool(reasons), "reasons": reasons,
             "dataGenerated": schedule.get("generated")}
 
 

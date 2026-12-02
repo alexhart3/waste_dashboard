@@ -8,6 +8,7 @@ export type SaveResult = {
     services: number;
     changed_from_model: number;
     not_in_data: number;
+    planning_error?: string | null;
     /** Totals of the re-planned crew routes, or null when there is no crew yet. */
     routes: { stops: number; unstaffed_stops: number; overtime_lifts?: number; two_truck_days?: number } | null;
 };

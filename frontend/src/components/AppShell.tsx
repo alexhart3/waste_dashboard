@@ -10,12 +10,13 @@ import { DashboardDataProvider } from "./DashboardDataProvider";
 export default function AppShell({ children }: { children: ReactNode }) {
     const pathname = usePathname();
     if (pathname === "/log-pickup") return children;
+    const needsCollectionData = pathname === "/" || pathname === "/records";
 
     return <AuthGate>
         <Navbar />
-        <DashboardDataProvider>
+        {needsCollectionData ? <DashboardDataProvider>
             <FilterBar />
             {children}
-        </DashboardDataProvider>
+        </DashboardDataProvider> : children}
     </AuthGate>;
 }

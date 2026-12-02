@@ -67,6 +67,7 @@ export default function CrewManager() {
         (async () => {
             try {
                 const [list, routes] = await Promise.all([crewApi.workers(token, controller.signal), crewApi.routes(token, controller.signal)]);
+                if (controller.signal.aborted) return;
                 setWorkers(list);
                 setStatus(routes);
                 // New data or crew edits made elsewhere: re-solve once, automatically.
@@ -93,10 +94,15 @@ export default function CrewManager() {
             const savedWorker = current && current !== "new"
                 ? await crewApi.updateWorker(token, current.id, input)
                 : await crewApi.addWorker(token, input);
-            setWorkers(await crewApi.workers(token));
+            const remaining = await crewApi.workers(token);
+            setWorkers(remaining);
             setEditing(null);
             setBusy(null);
-            await assign(`${savedWorker.name} saved.`);
+            if (remaining.some((worker) => worker.active)) await assign(`${savedWorker.name} saved.`);
+            else {
+                setStatus(null);
+                setNotice(`${savedWorker.name} saved. Add an active crew member to assign routes.`);
+            }
         } catch (e) {
             fail(e);
         } finally {
@@ -105,15 +111,22 @@ export default function CrewManager() {
     }
 
     async function remove(worker: Worker) {
+        if (busy) return;
         if (!window.confirm(`Remove ${worker.name} from the crew? Their routes will be reassigned.`)) return;
         setError("");
+        setBusy("save");
         try {
             await crewApi.removeWorker(token, worker.id);
-            setWorkers(await crewApi.workers(token));
-            await assign(`${worker.name} removed.`);
+            const remaining = await crewApi.workers(token);
+            setWorkers(remaining);
+            if (remaining.some((person) => person.active)) await assign(`${worker.name} removed.`);
+            else {
+                setStatus(null);
+                setNotice(`${worker.name} removed. Add an active crew member to assign routes.`);
+            }
         } catch (e) {
             fail(e);
-        }
+        } finally { setBusy(null); }
     }
 
     // ---------- staff list upload
@@ -148,9 +161,10 @@ export default function CrewManager() {
             setNotice("Saving the crew list and re-planning routes with OR-Tools…");
             const result = await crewApi.importWorkers(token, [...adds, ...updates], off);
             setWorkers(result.workers);
-            if (result.plan) setStatus({ plan: result.plan, stale: false, reasons: [], dataGenerated: result.plan.data_generated });
+            setStatus({ plan: result.plan, stale: false, reasons: [], dataGenerated: result.plan?.data_generated ?? null });
             const t = result.plan?.totals;
             setNotice(`${crewUpload.file}: ${summary}.` + (t ? ` Routes re-planned: ${t.stops - t.unstaffed_stops} of ${t.stops} stops covered.` : ""));
+            if (result.planning_error) setError(`Crew saved, but routes could not be updated: ${result.planning_error} Press Assign routes to retry.`);
             setCrewUpload(null);
         } catch (e) {
             setNotice("");
@@ -189,7 +203,7 @@ export default function CrewManager() {
                 </div>}
                 wide
             >
-                {status?.stale && (
+                {status?.stale && workers.some((worker) => worker.active) && (
                     <p className="crew-banner warn" role="status">
                         {status.reasons.map((r) => REASON_TEXT[r]).join(" ")}{" "}
                         {busy === "assign" ? "Updating now…" : "Press Assign routes to update them."}

@@ -78,3 +78,23 @@ test('rows it cannot use are reported, not guessed', () => {
 test('a file without a name and days explains what is needed', () => {
     assert.throws(() => matchCrewUpload([{ rows: [['Account', 'Building'], ['1', 'x']] }], crew), /name column/);
 });
+
+test('an upload without IDs or status preserves existing employee IDs and inactive status', () => {
+    const inactive = [{ ...crew[0], active: false }];
+    const result = matchCrewUpload([{ rows: [['Name', 'Days'], ['Ana Lopez', 'MWF']] }], inactive);
+    assert.equal(result.updated.length, 1);
+    assert.equal(result.updated[0].row.employee_id, 'E100');
+    assert.equal(result.updated[0].row.active, false);
+});
+
+test('conflicting IDs and ambiguous names cannot overwrite or deactivate existing workers', () => {
+    const conflict = matchCrewUpload([{ rows: [['Name', 'Employee ID', 'Days'], ['Ana Lopez', 'WRONG', 'MWF']] }], crew);
+    assert.equal(conflict.updated.length, 0);
+    assert.equal(conflict.problems.length, 1);
+    assert.equal(conflict.notInFile.some((w) => w.id === 'w-ana'), false);
+    const duplicates = [crew[0], { ...crew[0], id: 'other', employee_id: 'E999' }];
+    const ambiguous = matchCrewUpload([{ rows: [['Name', 'Days'], ['Ana Lopez', 'MWF']] }], duplicates);
+    assert.equal(ambiguous.updated.length, 0);
+    assert.equal(ambiguous.problems.length, 1);
+    assert.equal(ambiguous.notInFile.length, 0);
+});

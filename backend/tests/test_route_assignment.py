@@ -56,6 +56,11 @@ class GroupTests(unittest.TestCase):
         self.assertNotEqual(workers_version(crew), workers_version([{**crew[0], "days": ["MON"]}]))
         self.assertNotEqual(workers_version(crew), workers_version([{**crew[0], "overtime_lifts": 5}]))
 
+    def test_location_changes_invalidate_routes_but_row_order_does_not(self):
+        changed = {**SCHEDULE, "schedule": [{**row, "location": "NEW BUILDING"} for row in SCHEDULE["schedule"]]}
+        self.assertNotEqual(data_version(SCHEDULE), data_version(changed))
+        self.assertEqual(data_version(SCHEDULE), data_version({**SCHEDULE, "schedule": list(reversed(SCHEDULE["schedule"]))}))
+
 
 class AssignTests(unittest.TestCase):
     def test_every_stop_is_covered_by_a_qualified_available_worker(self):

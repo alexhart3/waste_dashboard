@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import { test, afterEach } from 'node:test';
-import { signIn, restoreSession, SignInRequiredError, ServerOfflineError } from '../authApi.ts';
+import { signIn, restoreSession, fetchBackend, SignInRequiredError, ServerOfflineError } from '../authApi.ts';
 
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 const signal = () => new AbortController().signal;
+
+test('API callers can read actionable server error details instead of losing them to an offline message', async () => {
+    globalThis.fetch = async () => Response.json({ detail: 'Crew tables are missing. Run backend/crew_schema.sql in Supabase.' }, { status: 503 });
+    const response = await fetchBackend('/crew/workers');
+    assert.equal(response.status, 503);
+    assert.match((await response.json()).detail, /crew_schema/);
+});
 
 test('login fails on outages or rejected credentials', async () => {
     for (const status of [401, 403, 429, 503]) {
