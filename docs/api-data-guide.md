@@ -95,8 +95,7 @@ no new database table or export storage is needed.
 ### Export PDF
 
 **Export PDF**, next to Export CSV, downloads a PDF report of the same filtered
-data. It uses the same session check, demo handling (`demo-` filenames plus a
-DEMO DATA banner) and retry and sign-in behavior as CSV export. The PDF library
+data. It uses the same session check and retry and sign-in behavior as CSV export. The PDF library
 (`jspdf` with `jspdf-autotable`) loads only when someone exports.
 
 The report contains:

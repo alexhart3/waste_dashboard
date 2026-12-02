@@ -82,9 +82,5 @@ export const crewApi = {
     assign: (token: string) => call<RouteStatus>(token, "/crew/routes/assign", { method: "POST" }, 45_000),
 };
 
-/** Sample crew and its OR-Tools plan, made by backend/scripts/make_crew_demo.py, for demo mode (no server). */
-export type CrewDemo = { workers: Worker[]; plan: RoutePlan; short?: { label: string; workers: Worker[]; plan: RoutePlan } };
-export const CREW_DEMO_URL = "/pickup/crew-demo.json";
-export const CREW_DEMO_STORAGE_KEY = "waste-dashboard-demo-crew";
 
 export const dayLabel: Record<CrewDay, string> = { MON: "Mon", TUE: "Tue", WED: "Wed", THU: "Thu", FRI: "Fri", SAT: "Sat" };

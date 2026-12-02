@@ -38,7 +38,7 @@ const localSavedAt = () => {
  * everyone and re-plans the crew's routes on them; opening the tab loads the team schedule.
  */
 export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: number }) {
-    const { token, demoMode, signOut } = useAuth();
+    const { token, signOut } = useAuth();
     const [team, setTeam] = useState<SavedSchedule | null | undefined>(undefined); // undefined = not loaded yet
     const [widgetReady, setWidgetReady] = useState(false);
     const [dirty, setDirty] = useState(false);
@@ -55,15 +55,14 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
         setBanner({ tone: "crit", text: e instanceof Error ? e.message : "Something went wrong. Please try again." });
     }, [signOut]);
 
-    // load the team schedule (live mode only)
+    // load the team schedule
     useEffect(() => {
-        if (demoMode) return;
         const controller = new AbortController();
         scheduleApi.get(token, controller.signal)
             .then((saved) => setTeam(saved))
             .catch((e) => { if (!controller.signal.aborted) { setTeam(null); fail(e); } });
         return () => controller.abort();
-    }, [demoMode, token, fail]);
+    }, [token, fail]);
 
     // widget events: ready, and every edit
     useEffect(() => {
@@ -94,12 +93,6 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
     useEffect(() => {
         const el = findWidget();
         if (!widgetReady || !el || reconciled.current) return;
-        if (demoMode) {
-            reconciled.current = true;
-            baseline.current = modelDays(el);
-            setDirty(!sameSchedule(current(el), baseline.current));
-            return;
-        }
         if (team === undefined) return;
         reconciled.current = true;
         if (team === null) {
@@ -120,7 +113,7 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
             applyTeam(team);
             setBanner({ tone: "good", text: `Loaded the team schedule saved ${when(team.saved_at)}.` });
         }
-    }, [widgetReady, team, demoMode, applyTeam]);
+    }, [widgetReady, team, applyTeam]);
 
     async function onFile(file: File | undefined) {
         const el = findWidget();
@@ -195,16 +188,14 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
                         Upload schedule
                     </button>
                     <button className="filter-reset export-button" type="button" onClick={() => void save()}
-                        disabled={demoMode || busy || !widgetReady || (!dirty && team !== null)}
-                        title={demoMode ? "Saving needs the server: turn off demo mode and sign in."
-                            : !dirty && team ? "No changes since the team schedule was saved" : "Save these days for everyone and re-plan crew routes"}>
+                        disabled={busy || !widgetReady || (!dirty && team !== null)}
+                        title={!dirty && team ? "No changes since the team schedule was saved" : "Save these days for everyone and re-plan crew routes"}>
                         {busy ? "Saving…" : "Save schedule"}
                     </button>
                     <ExportSchedulePdfButton maxLiftsPerDay={maxLiftsPerDay} />
                 </div>}
                 wide
             >
-                {demoMode && <p className="crew-banner warn">Demo mode: edits stay in this browser. Saving the team schedule needs the server.</p>}
                 {banner && (
                     <p className={`crew-banner ${banner.tone}`} role={banner.tone === "crit" ? "alert" : "status"}>
                         {banner.text}{" "}
@@ -254,11 +245,9 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
                             <button className="filter-reset export-button" type="button" disabled={!upload.changes.length || busy} onClick={() => applyUpload(false)}>
                                 Apply to scheduler
                             </button>
-                            {!demoMode && (
-                                <button className="btn" type="button" disabled={!upload.changes.length || busy} onClick={() => applyUpload(true)}>
+                                                            <button className="btn" type="button" disabled={!upload.changes.length || busy} onClick={() => applyUpload(true)}>
                                     Apply and save for the team
                                 </button>
-                            )}
                             <button className="btn" type="button" onClick={() => setUpload(null)}>Cancel</button>
                         </div>
                     </section>

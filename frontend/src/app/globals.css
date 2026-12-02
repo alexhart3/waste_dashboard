@@ -1023,7 +1023,6 @@ tbody tr:hover td {
 .card-h .export-button:disabled { background: var(--accent-soft); color: var(--muted); opacity: 1; }
 .crew-ot { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--warn-bg); color: var(--warn); font-size: 11px; font-weight: 700; white-space: nowrap; }
 .crew-driver.on .crew-ot { background: var(--accent-ink); }
-.crew-demo-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 12px; }
 .chip.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .schedule-dirty { padding: 2px 8px; border-radius: 999px; background: var(--warn-bg); color: var(--warn); font-size: 12px; font-weight: 700; }
 .upload-preview { display: grid; gap: 8px; margin: 0 0 14px; padding: 14px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--surface-2); font-size: 13px; }

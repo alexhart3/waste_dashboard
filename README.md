@@ -50,7 +50,7 @@ are not uploaded to Vercel.
 
 - **Crew** (`/crew`): add, edit or remove crew members (trucks they can drive, days they work, max container lifts per shift). Google OR-Tools (CP-SAT) assigns each day's trucks to the crew: everyone covers only trucks and days they can work, stays within their shift limit, drives one truck a day, and shifts are shared out evenly while drivers keep their usual routes where possible. Stops nobody can cover are listed in red. Each driver gets a route sheet with stops in time-window order.
   - **Upload crew:** load a staff list from Excel (.xlsx) or CSV instead of adding people one by one. It reads a name column (or first + last), the days each person can work ("Mon-Fri", "MWF", or one column per day marked X) and, if present, employee ID, trucks ("Landfill, Recycling", "All", or one column per truck), max per shift, overtime and status. People are matched to the current crew by employee ID, else by name; the preview shows who is new, what changes for whom and which rows were skipped, with an option to mark everyone not in the file inactive. Applying saves them all and re-plans the routes once. `docs/sample-crew-upload.xlsx` is an example file.
-  - **Short-staffed weeks:** each worker has an *overtime lifts* allowance (default 10). When the crew is short, routes grow: a driver can go up to that many lifts over their normal max, and can run a second truck the same day (never more than two). The solver only does this to cover stops that would otherwise be missed, and the page marks it with **OT** and **2 trucks** badges and a short-staffed notice. Demo mode has a "Short-staffed" sample week to show it.
+  - **Short-staffed weeks:** each worker has an *overtime lifts* allowance (default 10). When the crew is short, routes grow: a driver can go up to that many lifts over their normal max, and can run a second truck the same day (never more than two). The solver only does this to cover stops that would otherwise be missed, and the page marks it with **OT** and **2 trucks** badges and a short-staffed notice.
   - After pulling this change into an existing Supabase project, run `backend/crew_schema.sql` again: it adds the `overtime_lifts` column.
 
 The dashboard filters are hidden on the Schedule and Crew pages because they don't apply to them.
@@ -61,7 +61,7 @@ The dashboard filters are hidden on the Schedule and Crew pages because they don
 2. `pip install -r backend/requirements.txt` (adds `ortools`).
 3. The API reads the schedule from `frontend/public/pickup/pickup-data.json`. If the backend is deployed without the frontend folder, set `PICKUP_DATA_PATH` to where that file is.
 
-Routes re-assign by themselves: saving a worker or the team schedule re-solves them, and opening the Crew page after new schedule data arrives re-solves them once. The Crew page plans from the team schedule saved on the Schedule tab; services nobody has saved use the model's recommended days. Saved days are matched on account number and waste stream, so they still apply after new client data. Demo mode shows a sample crew (including Bob) with routes OR-Tools made in advance; demo edits stay in the browser and can't be re-solved, because OR-Tools runs on the server.
+Routes re-assign by themselves: saving a worker or the team schedule re-solves them, and opening the Crew page after new schedule data arrives re-solves them once. The Crew page plans from the team schedule saved on the Schedule tab; services nobody has saved use the model's recommended days. Saved days are matched on account number and waste stream, so they still apply after new client data.
 
 ## When new client data arrives
 
@@ -71,7 +71,7 @@ From the `waste-optimization` project:
 .venv/Scripts/python -I src/update_dashboard.py path/to/new-workbook.xlsx
 ```
 
-It re-runs the model, copies the new `pickup-data.json` and schedule widget into `frontend/public/pickup/`, re-solves the demo crew's routes and lists which services' days changed. Deploy, and the live routes update the next time someone opens the Crew page.
+It re-runs the model, copies the new `pickup-data.json` and schedule widget into `frontend/public/pickup/`, lists which services' days changed. Deploy, and the live routes update the next time someone opens the Crew page.
 
 ## Running the frontend
 

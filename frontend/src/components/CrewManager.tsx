@@ -9,8 +9,8 @@ import { SignInRequiredError } from "@/lib/authApi";
 import { matchCrewUpload, type CrewRow, type CrewUploadResult } from "@/lib/crewUpload";
 import { readSpreadsheet } from "@/lib/readSpreadsheet";
 import {
-    CREW_DAYS, CREW_DEMO_STORAGE_KEY, CREW_DEMO_URL, CREW_STREAMS, crewApi, dayLabel,
-    type CrewDemo, type RouteStatus, type StaleReason, type Worker, type WorkerInput,
+    CREW_DAYS, CREW_STREAMS, crewApi, dayLabel,
+    type RouteStatus, type StaleReason, type Worker, type WorkerInput,
 } from "@/lib/crewApi";
 
 const REASON_TEXT: Record<StaleReason, string> = {
@@ -21,25 +21,18 @@ const REASON_TEXT: Record<StaleReason, string> = {
 
 const when = (iso: string | null | undefined) =>
     iso ? new Date(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }) : "—";
-const sameCrew = (a: Worker[], b: Worker[]) => {
-    const key = (ws: Worker[]) => JSON.stringify([...ws].sort((x, y) => x.id.localeCompare(y.id))
-        .map((w) => [w.id, w.streams, w.days, w.max_lifts_per_shift, w.overtime_lifts ?? 0, w.active]));
-    return key(a) === key(b);
-};
 
 /** Crew list plus the OR-Tools route plan: who drives which truck each day, and each driver's stops in order. */
 export default function CrewManager() {
-    const { token, demoMode, signOut } = useAuth();
+    const { token, signOut } = useAuth();
     const [workers, setWorkers] = useState<Worker[]>([]);
     const [status, setStatus] = useState<RouteStatus | null>(null);
-    const [demo, setDemo] = useState<CrewDemo | null>(null);
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState<"assign" | "save" | null>(null);
     const [notice, setNotice] = useState("");
     const [error, setError] = useState("");
     const [editing, setEditing] = useState<Worker | "new" | null>(null);
     const [selected, setSelected] = useState<string>("");
-    const [demoView, setDemoView] = useState<"full" | "short">("full");
     const [crewUpload, setCrewUpload] = useState<(CrewUploadResult & { file: string }) | null>(null);
     const [deactivateMissing, setDeactivateMissing] = useState(false);
     const crewFile = useRef<HTMLInputElement>(null);
@@ -73,28 +66,14 @@ export default function CrewManager() {
         const controller = new AbortController();
         (async () => {
             try {
-                if (demoMode) {
-                    const res = await fetch(CREW_DEMO_URL, { signal: controller.signal });
-                    if (!res.ok) throw new Error("The sample crew could not be loaded.");
-                    const sample: CrewDemo = await res.json();
-                    let local = sample.workers;
-                    try {
-                        const saved = JSON.parse(localStorage.getItem(CREW_DEMO_STORAGE_KEY) || "null");
-                        if (Array.isArray(saved)) local = saved;
-                    } catch { /* storage blocked: use the sample crew */ }
-                    setDemo(sample);
-                    setWorkers(local);
-                    setStatus({ plan: sample.plan, stale: !sameCrew(local, sample.workers), reasons: sameCrew(local, sample.workers) ? [] : ["crew"], dataGenerated: sample.plan.data_generated });
-                } else {
-                    const [list, routes] = await Promise.all([crewApi.workers(token, controller.signal), crewApi.routes(token, controller.signal)]);
-                    setWorkers(list);
-                    setStatus(routes);
-                    // New data or crew edits made elsewhere: re-solve once, automatically.
-                    if (routes.stale && list.some((w) => w.active) && !autoAssigned.current) {
-                        autoAssigned.current = true;
-                        const why = routes.reasons.includes("schedule") ? "New schedule data found." : routes.reasons.includes("crew") ? "Crew changed." : "First assignment.";
-                        void assign(why);
-                    }
+                const [list, routes] = await Promise.all([crewApi.workers(token, controller.signal), crewApi.routes(token, controller.signal)]);
+                setWorkers(list);
+                setStatus(routes);
+                // New data or crew edits made elsewhere: re-solve once, automatically.
+                if (routes.stale && list.some((w) => w.active) && !autoAssigned.current) {
+                    autoAssigned.current = true;
+                    const why = routes.reasons.includes("schedule") ? "New schedule data found." : routes.reasons.includes("crew") ? "Crew changed." : "First assignment.";
+                    void assign(why);
                 }
             } catch (e) {
                 if (!controller.signal.aborted) fail(e);
@@ -103,7 +82,7 @@ export default function CrewManager() {
             }
         })();
         return () => controller.abort();
-    }, [demoMode, token, assign, fail]);
+    }, [token, assign, fail]);
 
     // ---------- crew edits
     async function save(input: WorkerInput) {
@@ -111,24 +90,13 @@ export default function CrewManager() {
         setBusy("save");
         setError("");
         try {
-            if (demoMode) {
-                const next = current && current !== "new"
-                    ? workers.map((w) => (w.id === current.id ? { ...current, ...input } : w))
-                    : [...workers, { ...input, id: `local-${Date.now()}` }];
-                setWorkers(next);
-                try { localStorage.setItem(CREW_DEMO_STORAGE_KEY, JSON.stringify(next)); } catch { /* this visit only */ }
-                if (demo) setStatus((s) => s && { ...s, stale: !sameCrew(next, demo.workers), reasons: sameCrew(next, demo.workers) ? [] : ["crew"] });
-                setEditing(null);
-                setNotice(`${input.name} saved in this browser (demo mode).`);
-            } else {
-                const savedWorker = current && current !== "new"
-                    ? await crewApi.updateWorker(token, current.id, input)
-                    : await crewApi.addWorker(token, input);
-                setWorkers(await crewApi.workers(token));
-                setEditing(null);
-                setBusy(null);
-                await assign(`${savedWorker.name} saved.`);
-            }
+            const savedWorker = current && current !== "new"
+                ? await crewApi.updateWorker(token, current.id, input)
+                : await crewApi.addWorker(token, input);
+            setWorkers(await crewApi.workers(token));
+            setEditing(null);
+            setBusy(null);
+            await assign(`${savedWorker.name} saved.`);
         } catch (e) {
             fail(e);
         } finally {
@@ -140,32 +108,11 @@ export default function CrewManager() {
         if (!window.confirm(`Remove ${worker.name} from the crew? Their routes will be reassigned.`)) return;
         setError("");
         try {
-            if (demoMode) {
-                const next = workers.filter((w) => w.id !== worker.id);
-                setWorkers(next);
-                try { localStorage.setItem(CREW_DEMO_STORAGE_KEY, JSON.stringify(next)); } catch { /* this visit only */ }
-                if (demo) setStatus((s) => s && { ...s, stale: !sameCrew(next, demo.workers), reasons: sameCrew(next, demo.workers) ? [] : ["crew"] });
-            } else {
-                await crewApi.removeWorker(token, worker.id);
-                setWorkers(await crewApi.workers(token));
-                await assign(`${worker.name} removed.`);
-            }
+            await crewApi.removeWorker(token, worker.id);
+            setWorkers(await crewApi.workers(token));
+            await assign(`${worker.name} removed.`);
         } catch (e) {
             fail(e);
-        }
-    }
-
-    function showDemo(view: "full" | "short") {
-        if (!demo) return;
-        setDemoView(view);
-        setEditing(null);
-        setNotice("");
-        if (view === "short" && demo.short) {
-            setWorkers(demo.short.workers);
-            setStatus({ plan: demo.short.plan, stale: false, reasons: [], dataGenerated: demo.short.plan.data_generated });
-        } else {
-            setWorkers(demo.workers);
-            setStatus({ plan: demo.plan, stale: false, reasons: [], dataGenerated: demo.plan.data_generated });
         }
     }
 
@@ -198,24 +145,12 @@ export default function CrewManager() {
         setBusy("save");
         setError("");
         try {
-            if (demoMode) {
-                const byId = new Map(updates.map((u) => [u.id, u]));
-                const next = [
-                    ...workers.map((w) => byId.has(w.id) ? { ...w, ...byId.get(w.id)! } : off.includes(w.id) ? { ...w, active: false } : w),
-                    ...adds.map((a, i) => ({ ...a, id: `local-${Date.now()}-${i}` })),
-                ];
-                setWorkers(next);
-                try { localStorage.setItem(CREW_DEMO_STORAGE_KEY, JSON.stringify(next)); } catch { /* this visit only */ }
-                if (demo) setStatus((st) => st && { ...st, stale: true, reasons: ["crew"] });
-                setNotice(`${crewUpload.file}: ${summary} (in this browser, demo mode).`);
-            } else {
-                setNotice("Saving the crew list and re-planning routes with OR-Tools…");
-                const result = await crewApi.importWorkers(token, [...adds, ...updates], off);
-                setWorkers(result.workers);
-                if (result.plan) setStatus({ plan: result.plan, stale: false, reasons: [], dataGenerated: result.plan.data_generated });
-                const t = result.plan?.totals;
-                setNotice(`${crewUpload.file}: ${summary}.` + (t ? ` Routes re-planned: ${t.stops - t.unstaffed_stops} of ${t.stops} stops covered.` : ""));
-            }
+            setNotice("Saving the crew list and re-planning routes with OR-Tools…");
+            const result = await crewApi.importWorkers(token, [...adds, ...updates], off);
+            setWorkers(result.workers);
+            if (result.plan) setStatus({ plan: result.plan, stale: false, reasons: [], dataGenerated: result.plan.data_generated });
+            const t = result.plan?.totals;
+            setNotice(`${crewUpload.file}: ${summary}.` + (t ? ` Routes re-planned: ${t.stops - t.unstaffed_stops} of ${t.stops} stops covered.` : ""));
             setCrewUpload(null);
         } catch (e) {
             setNotice("");
@@ -225,15 +160,6 @@ export default function CrewManager() {
         }
     }
 
-    function resetDemo() {
-        if (!demo) return;
-        setDemoView("full");
-        try { localStorage.removeItem(CREW_DEMO_STORAGE_KEY); } catch { /* ignore */ }
-        setWorkers(demo.workers);
-        setStatus({ plan: demo.plan, stale: false, reasons: [], dataGenerated: demo.plan.data_generated });
-        setNotice("Sample crew restored.");
-    }
-
     // ---------- derived
     const plan = status?.plan ?? null;
     const sheets = useMemo(() => new Map((plan?.workers ?? []).map((s) => [s.worker_id, s])), [plan]);
@@ -241,7 +167,7 @@ export default function CrewManager() {
     const days = CREW_DAYS.filter((d) => plan?.routes.some((r) => r.day === d));
     const sheetId = selected && sheets.has(selected) ? selected : plan?.workers.find((w) => w.shifts.length)?.worker_id ?? "";
     const sheet = sheets.get(sheetId);
-    const canAssign = !demoMode && workers.some((w) => w.active) && busy === null;
+    const canAssign = workers.some((w) => w.active) && busy === null;
 
     if (loading) return <div className="grid"><section className="card wide"><p role="status">Loading crew and routes…</p></section></div>;
 
@@ -257,28 +183,16 @@ export default function CrewManager() {
                 right={<div className="filter-actions">
                     <button className="filter-reset export-button" type="button" disabled={!canAssign}
                         onClick={() => void assign("")}
-                        title={demoMode ? "Assigning routes runs OR-Tools on the server; turn off demo mode and sign in." : "Re-solve the week’s routes for the current crew and schedule"}>
+                        title="Re-solve the week’s routes for the current crew and schedule">
                         {busy === "assign" ? "Assigning…" : "Assign routes"}
                     </button>
                 </div>}
                 wide
             >
-                {demoMode && demo?.short && (
-                    <div className="crew-demo-switch" role="group" aria-label="Sample week">
-                        <span className="lbl">Sample week</span>
-                        <button type="button" className={`chip${demoView === "full" ? " on" : ""}`} aria-pressed={demoView === "full"}
-                            onClick={() => showDemo("full")}>Full crew</button>
-                        <button type="button" className={`chip${demoView === "short" ? " on" : ""}`} aria-pressed={demoView === "short"}
-                            onClick={() => showDemo("short")}>{demo.short.label}</button>
-                    </div>
-                )}
                 {status?.stale && (
                     <p className="crew-banner warn" role="status">
                         {status.reasons.map((r) => REASON_TEXT[r]).join(" ")}{" "}
-                        {demoMode
-                            ? "Demo mode can’t re-solve routes (OR-Tools runs on the server), so these are the sample crew’s routes."
-                            : busy === "assign" ? "Updating now…" : "Press Assign routes to update them."}
-                        {demoMode && <> <button className="auth-text-button" type="button" onClick={resetDemo}>Restore sample crew</button></>}
+                        {busy === "assign" ? "Updating now…" : "Press Assign routes to update them."}
                     </p>
                 )}
                 {plan && plan.totals.unstaffed_stops > 0 && (
@@ -339,7 +253,7 @@ export default function CrewManager() {
 
             <ChartCard
                 title="Crew"
-                subtitle={demoMode ? "Sample crew. Changes stay in this browser." : "Everyone who can be given a route. Saving a change re-assigns the routes."}
+                subtitle="Everyone who can be given a route. Saving a change re-assigns the routes."
                 right={<div className="filter-actions">
                     <input ref={crewFile} type="file" accept=".xlsx,.csv,.txt" hidden onChange={(e) => void onCrewFile(e.target.files?.[0])} />
                     <button className="btn" type="button" onClick={() => crewFile.current?.click()} disabled={busy !== null}
@@ -391,7 +305,7 @@ export default function CrewManager() {
                         <div className="crew-form-actions">
                             <button className="filter-reset export-button" type="button" onClick={() => void applyCrewUpload()}
                                 disabled={busy !== null || (!crewUpload.added.length && !crewUpload.updated.length && !deactivateMissing)}>
-                                {busy === "save" ? "Saving…" : demoMode ? "Apply (this browser)" : "Apply and re-plan routes"}
+                                {busy === "save" ? "Saving…" : "Apply and re-plan routes"}
                             </button>
                             <button className="btn" type="button" onClick={() => setCrewUpload(null)} disabled={busy !== null}>Cancel</button>
                         </div>
