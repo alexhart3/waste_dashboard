@@ -16,6 +16,12 @@ export default function Navbar() {
             <Link href="/log-pickup" aria-current={path === "/log-pickup" ? "page" : undefined}>
                 Log pickup
             </Link>
+            <Link href="/schedule" aria-current={path === "/schedule" ? "page" : undefined}>
+                Schedule
+            </Link>
+            <Link href="/crew" aria-current={path === "/crew" ? "page" : undefined}>
+                Crew
+            </Link>
         </nav>
     )
 }

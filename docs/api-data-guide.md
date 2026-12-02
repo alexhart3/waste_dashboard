@@ -92,6 +92,32 @@ Text that could be interpreted as a spreadsheet formula is prefixed with an
 apostrophe. Downloads are created from the already-authorized filtered data;
 no new database table or export storage is needed.
 
+### Export PDF
+
+**Export PDF**, next to Export CSV, downloads a PDF report of the same filtered
+data. It uses the same session check and retry and sign-in behavior as CSV export. The PDF library
+(`jspdf` with `jspdf-autotable`) loads only when someone exports.
+
+The report contains:
+
+- **Summary:** pickups, missed services, average fullness, excess pickups
+  (under 50% full), overflows, contamination, collection cost and cost per pickup.
+- **Tables:** by waste stream, monthly collection costs, and by location.
+- **Missing invoices:** any finished month in which a location had pickups but has
+  no cost record. Each shows an expected amount (the location's median monthly
+  cost over its latest 6 records), and a red alert appears at the top of page 1.
+- **Costs to check:** months more than 30% away from that location's typical cost.
+- **Follow up:** the newest 20 missed services, 20 overflows and 20 contaminated
+  or incomplete pickups, with totals for each.
+- **Invoice record page:** a fillable form for the office's files. Missing
+  invoices are pre-filled and there are blank rows for others. Staff can type and
+  save, or print and write. Amounts still need entering as cost records.
+
+Costs are monthly per location, so only the location filter and the months in the
+date range affect them. The stream, driver and container-size filters don't.
+The calculations live in `frontend/src/lib/pdfReport.ts`, tested in
+`__tests__/pdfReport.test.mjs`, and the layout in `frontend/src/lib/pdfDocument.ts`.
+
 Regression checks: `node --test frontend/src/lib/__tests__/exportCsv.test.mjs`.
 Browser verification confirmed a Library export contains exactly the 14
 displayed pickups, with 13 columns and matching date/location filters.

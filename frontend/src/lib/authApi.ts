@@ -10,7 +10,6 @@ export async function fetchBackend(path: string, options: RequestInit = {}, time
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
     try {
         const response = await fetch(`${API_BASE_URL}${path}`, { ...options, signal });
-        if (response.status >= 500) throw new ServerOfflineError("Server offline");
         return response;
     } catch (error) {
         if (options.signal?.aborted) throw error;
@@ -28,6 +27,7 @@ export async function signIn(username: string, password: string, signal?: AbortS
         signal,
     });
     if (response.status === 401) throw new SignInRequiredError("Incorrect username or password. Please try again.");
+    if (response.status >= 500) throw new ServerOfflineError("Server unavailable");
     if (!response.ok) throw new Error("Couldn’t sign in. Please try again in a moment.");
     return response.json();
 }
@@ -39,6 +39,7 @@ export async function restoreSession(token: string, signal: AbortSignal): Promis
         headers: { Authorization: `Bearer ${token}` }, signal, cache: "no-store",
     });
     if (response.status === 401) throw new SignInRequiredError("Your session has ended. Please sign in again.");
+    if (response.status >= 500) throw new ServerOfflineError("Server unavailable");
     if (!response.ok) throw new Error("Couldn’t check your saved sign-in. Please try again.");
     return { ...await response.json(), token };
 }
