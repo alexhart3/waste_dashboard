@@ -43,3 +43,55 @@ the backend project as well: older deployments return 404 for `/pickups/options`
 Configure `SUPABASE_URL`, `SUPABASE_KEY`, `SUPABASE_SECRET_KEY`, `ADMIN_USERNAME`,
 `ADMIN_PASSWORD`, and `AUTH_SECRET` on the hosted backend; local `.env` files
 are not uploaded to Vercel.
+## Pages
+
+- **Dashboard** (`/`) and **Records** (`/records`): pickup records with filters, **Export CSV** and **Export PDF** (report of the current filters).
+- **Schedule** (`/schedule`): choose pickup days for every scheduled service and see the estimated overflow risk change as you edit. **Save schedule** stores the days on the server as the team schedule and re-plans the crew's routes on them; everyone who opens the tab gets the team schedule (an "Unsaved changes" badge shows edits not saved yet). **Upload schedule** loads pickup days from an Excel (.xlsx) or CSV file: it finds the account or building, waste type and days columns (days written like "Mon/Wed/Fri", "MWF", "M-F", or one column per day marked X), shows what will change and which rows it couldn't match, and **Apply** sets the scheduler (review, then Save). `docs/sample-schedule-upload.xlsx` is an example file; the scheduler's own Export CSV also uploads back. **Export PDF** downloads the schedule as it stands, edits included. The widget also has Export CSV / JSON and Import JSON.
+
+- **Crew** (`/crew`): add, edit or remove crew members (trucks they can drive, days they work, max container lifts per shift). Google OR-Tools (CP-SAT) assigns each day's trucks to the crew: everyone covers only trucks and days they can work, stays within their shift limit, drives one truck a day, and shifts are shared out evenly while drivers keep their usual routes where possible. Stops nobody can cover are listed in red. Each driver gets a route sheet with stops in time-window order.
+  - **Upload crew:** load a staff list from Excel (.xlsx) or CSV instead of adding people one by one. It reads a name column (or first + last), the days each person can work ("Mon-Fri", "MWF", or one column per day marked X) and, if present, employee ID, trucks ("Landfill, Recycling", "All", or one column per truck), max per shift, overtime and status. People are matched to the current crew by employee ID, else by name; the preview shows who is new, what changes for whom and which rows were skipped, with an option to mark everyone not in the file inactive. Applying saves them all and re-plans the routes once. `docs/sample-crew-upload.xlsx` is an example file.
+  - **Short-staffed weeks:** each worker has an *overtime lifts* allowance (default 10). When the crew is short, routes grow: a driver can go up to that many lifts over their normal max, and can run a second truck the same day (never more than two). The solver only does this to cover stops that would otherwise be missed, and the page marks it with **OT** and **2 trucks** badges and a short-staffed notice. Demo mode has a "Short-staffed" sample week to show it.
+  - After pulling this change into an existing Supabase project, run `backend/crew_schema.sql` again: it adds the `overtime_lifts` column.
+
+The dashboard filters are hidden on the Schedule and Crew pages because they don't apply to them.
+
+## Setting up the Crew page
+
+1. Run `backend/crew_schema.sql` in the Supabase SQL editor (creates `crew_workers`, `crew_route_plans` and `pickup_schedules`; safe to run again after updates).
+2. `pip install -r backend/requirements.txt` (adds `ortools`).
+3. The API reads the schedule from `frontend/public/pickup/pickup-data.json`. If the backend is deployed without the frontend folder, set `PICKUP_DATA_PATH` to where that file is.
+
+Routes re-assign by themselves: saving a worker or the team schedule re-solves them, and opening the Crew page after new schedule data arrives re-solves them once. The Crew page plans from the team schedule saved on the Schedule tab; services nobody has saved use the model's recommended days. Saved days are matched on account number and waste stream, so they still apply after new client data. Demo mode shows a sample crew (including Bob) with routes OR-Tools made in advance; demo edits stay in the browser and can't be re-solved, because OR-Tools runs on the server.
+
+## When new client data arrives
+
+From the `waste-optimization` project:
+
+```bash
+.venv/Scripts/python -I src/update_dashboard.py path/to/new-workbook.xlsx
+```
+
+It re-runs the model, copies the new `pickup-data.json` and schedule widget into `frontend/public/pickup/`, re-solves the demo crew's routes and lists which services' days changed. Deploy, and the live routes update the next time someone opens the Crew page.
+
+## Running the frontend
+
+Needs Node.js 20.9 or newer (Next.js 16).
+
+## Backend tests
+
+```bash
+cd backend
+SUPABASE_URL=https://test.supabase.co SUPABASE_KEY=test python -m unittest discover -s tests
+```
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+## Schedule data
+
+`frontend/public/pickup/pickup-data.json` and `sac-pickup-schedule.js` come from the `waste-optimization` project (see "When new client data arrives"). Schedules people saved in their browser still apply after an update, because they match on account number and waste stream. Set the crew's real daily capacity in `frontend/src/app/schedule/page.tsx` (`MAX_LIFTS_PER_DAY`, now 100).
+
+The recommended days are chosen by Google OR-Tools (CP-SAT) in `src/pipeline.py`: one day pattern per service that keeps each bin near its safest pattern while evening out each truck's weekday lifts. The weights are in the pipeline's ASSUMPTIONS block (`MOVE_PENALTY` sets how readily it moves services that are already on good days).

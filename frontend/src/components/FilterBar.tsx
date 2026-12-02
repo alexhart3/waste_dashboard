@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import FilterSelect from "@/components/FilterSelect";
 import { useDashboardData } from "@/components/DashboardDataProvider";
 import ExportButton from "./ExportButton";
@@ -7,6 +8,9 @@ import ExportPdfButton from "./ExportPdfButton";
 
 export default function FilterBar() {
   const { filters, setFilters, resetFilters, options, filteredPickups, filteredSchedule } = useDashboardData();
+  // The Schedule and Crew pages have their own controls; these pickup-record filters do not apply to them.
+  const path = usePathname();
+  if (path === "/schedule" || path === "/crew") return null;
 
   return (
     <section className="filters" aria-label="Dashboard filters">
