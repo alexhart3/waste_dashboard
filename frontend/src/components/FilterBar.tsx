@@ -3,6 +3,7 @@
 import FilterSelect from "@/components/FilterSelect";
 import { useDashboardData } from "@/components/DashboardDataProvider";
 import ExportButton from "./ExportButton";
+import ExportPdfButton from "./ExportPdfButton";
 
 export default function FilterBar() {
   const { filters, setFilters, resetFilters, options, filteredPickups, filteredSchedule } = useDashboardData();
@@ -65,6 +66,7 @@ export default function FilterBar() {
       <div className="filter-actions">
         <button className="filter-reset" type="button" onClick={resetFilters}>Reset filters</button>
         <ExportButton />
+        <ExportPdfButton />
       </div>
     </section>
   );
