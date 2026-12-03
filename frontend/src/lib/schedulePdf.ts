@@ -104,11 +104,11 @@ export function createSchedulePdf(model: ScheduleReportModel): Blob {
         "Use it to compare schedules, not as a measured rate.", WARN, WARN_BG);
     const over = model.liftsByDay.filter((d) => d.over);
     if (over.length && model.maxLiftsPerDay) {
-        banner(`${over.map((d) => d.day).join(", ")} ${over.length === 1 ? "is" : "are"} over the crew capacity of ${model.maxLiftsPerDay} lifts per day.`, CRIT, CRIT_BG);
+        banner(`${over.map((d) => d.day).join(", ")} ${over.length === 1 ? "is" : "are"} over the provider workload reference of ${model.maxLiftsPerDay} lifts per day.`, CRIT, CRIT_BG);
     }
 
     // ---------- lifts per day
-    heading("Container lifts per day", model.maxLiftsPerDay ? `Crew capacity: ${model.maxLiftsPerDay} lifts per day.` : undefined);
+    heading("Container lifts per day", model.maxLiftsPerDay ? `Provider workload reference: ${model.maxLiftsPerDay} lifts per day.` : undefined);
     table(["", ...SCHEDULE_DAYS, "Week"],
         [
             ["Lifts", ...model.liftsByDay.map((d) => d.over ? { content: String(d.lifts), styles: { textColor: CRIT, fontStyle: "bold" as const } } : d.lifts), model.liftsPerWeek],

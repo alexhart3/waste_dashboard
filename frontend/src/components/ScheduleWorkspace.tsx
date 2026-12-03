@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "./AuthGate";
 import ChartCard from "./ChartCard";
@@ -18,7 +17,7 @@ type Widget = HTMLElement & {
     getSchedule?: () => { key: string; days: string[] }[];
     setSchedule?: (list: ScheduleAssignment[]) => number;
 };
-type Banner = { tone: "good" | "warn" | "crit"; text: string; action?: "load-team" | "crew" | "retry-team" } | null;
+type Banner = { tone: "good" | "warn" | "crit"; text: string; action?: "load-team" | "retry-team" } | null;
 
 const LOCAL_KEY = "sac-pickup-schedule"; // where the widget keeps this browser's edits
 const findWidget = () => document.querySelector<Widget>("sac-pickup-schedule");
@@ -34,11 +33,8 @@ const localSavedAt = () => {
     try { return JSON.parse(localStorage.getItem(LOCAL_KEY) || "null")?.saved ?? null; } catch { return null; }
 };
 
-/**
- * The Schedule tab: the pickup-day planner plus the team schedule. Saving stores the days on the server for
- * everyone and re-plans the crew's routes on them; opening the tab loads the team schedule.
- */
-export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: number }) {
+/** Edit shared pickup days, then export the schedule for the collection provider. */
+export default function ScheduleWorkspace() {
     const { token, signOut } = useAuth();
     const [team, setTeam] = useState<SavedSchedule | null | undefined>(undefined); // undefined = not loaded yet
     const [widgetReady, setWidgetReady] = useState(false);
@@ -149,7 +145,7 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
         const n = upload.changes.length;
         setUpload(null);
         setBanner({ tone: "good", text: `Applied ${upload.file}: ${n} service${n === 1 ? "" : "s"} changed days. ` +
-            (thenSave ? "Saving for the team…" : "Review the scheduler, then press Save schedule to share it and re-plan crew routes.") });
+            (thenSave ? "Saving for the team…" : "Review the scheduler, then save and export the schedule to share it with your collection provider.") });
         if (thenSave) void save();
     }
 
@@ -157,26 +153,18 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
         const el = findWidget();
         if (!el || busy || team === undefined) return;
         setBusy(true);
-        setBanner({ tone: "good", text: "Saving the schedule and re-planning crew routes…" });
+        setBanner({ tone: "good", text: "Saving the schedule…" });
         try {
             const result = await scheduleApi.save(token, current(el));
             setTeam(result.saved);
             baseline.current = resolvedSchedule(modelDays(el), result.saved.assignments);
             const newerEdits = !sameSchedule(current(el), baseline.current);
             setDirty(newerEdits);
-            const r = result.routes;
-            const routes = r
-                ? ` Crew routes re-planned: ${r.stops - r.unstaffed_stops} of ${r.stops} stops covered` +
-                  `${r.unstaffed_stops ? `, ${r.unstaffed_stops} with nobody available` : ""}` +
-                  `${r.overtime_lifts ? `, ${r.overtime_lifts} overtime lifts` : ""}.`
-                : result.planning_error ? ` The schedule was saved, but routes could not be updated: ${result.planning_error} Open Crew to retry route assignment.`
-                    : " Add your crew on the Crew page to plan routes from it.";
             setBanner({
-                tone: newerEdits || result.not_in_data || result.planning_error || (r && r.unstaffed_stops) ? "warn" : "good",
-                text: `Saved for the team: ${result.changed_from_model} of ${result.services} services differ from the model's recommended days.${routes}`
+                tone: newerEdits || result.not_in_data ? "warn" : "good",
+                text: `Saved ${result.services} services. Export the schedule to share it with your collection provider.`
                     + (newerEdits ? " Newer edits are still unsaved." : "")
                     + (result.not_in_data ? ` ${result.not_in_data} services were not found in the server's current data; update the backend schedule data.` : ""),
-                action: "crew",
             });
         } catch (e) {
             fail(e);
@@ -190,8 +178,8 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
             <ChartCard
                 title="Pickup schedule"
                 subtitle={team
-                    ? `Team schedule saved ${when(team.saved_at)}. The Crew page plans routes from it. Overflow risk is a model estimate, assuming bins average 70% full at pickup.`
-                    : "Choose pickup days per service, then save them for the team; the Crew page plans routes from the saved days. Overflow risk is a model estimate, assuming bins average 70% full at pickup."}
+                    ? `Team schedule saved ${when(team.saved_at)}. Export PDF or CSV to share it with your collection provider. Overflow risk is a model estimate, assuming bins average 70% full at pickup.`
+                    : "Choose pickup days per service, then save and export the schedule to share it with your collection provider. Overflow risk is a model estimate, assuming bins average 70% full at pickup."}
                 right={<div className="filter-actions">
                     {dirty && <span className="schedule-dirty" role="status">Unsaved changes</span>}
                     <input ref={fileInput} type="file" accept=".xlsx,.csv,.txt" hidden onChange={(e) => void onFile(e.target.files?.[0])} />
@@ -201,15 +189,15 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
                     </button>
                     <button className="filter-reset export-button" type="button" onClick={() => void save()}
                         disabled={busy || !widgetReady || team === undefined || (!dirty && team !== null)}
-                        title={!dirty && team ? "No changes since the team schedule was saved" : "Save these days for everyone and re-plan crew routes"}>
+                        title={!dirty && team ? "No changes since the team schedule was saved" : "Save these pickup days for review and export"}>
                         {busy ? "Saving…" : "Save schedule"}
                     </button>
-                    <ExportSchedulePdfButton maxLiftsPerDay={maxLiftsPerDay} />
+                    <ExportSchedulePdfButton />
                 </div>}
                 wide
             >
                 {banner && (
-                    <p className={`crew-banner ${banner.tone}`} role={banner.tone === "crit" ? "alert" : "status"}>
+                    <p className={`schedule-banner ${banner.tone}`} role={banner.tone === "crit" ? "alert" : "status"}>
                         {banner.text}{" "}
                         {banner.action === "retry-team" && <button className="btn" type="button" onClick={() => { setBanner(null); setLoadAttempt((value) => value + 1); }}>Retry loading</button>}
                         {banner.action === "load-team" && team && (
@@ -217,7 +205,6 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
                                 Load team schedule
                             </button>
                         )}
-                        {banner.action === "crew" && <Link className="auth-text-button" href="/crew">Open the Crew page</Link>}
                     </p>
                 )}
                 {upload && (
@@ -254,7 +241,7 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
                                 {upload.problems.length > 20 && <p className="muted">…and {upload.problems.length - 20} more.</p>}
                             </details>
                         )}
-                        <div className="crew-form-actions">
+                        <div className="schedule-upload-actions">
                             <button className="filter-reset export-button" type="button" disabled={!upload.changes.length || busy} onClick={() => applyUpload(false)}>
                                 Apply to scheduler
                             </button>
@@ -265,7 +252,7 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
                         </div>
                     </section>
                 )}
-                <PickupSchedule maxLiftsPerDay={maxLiftsPerDay} />
+                <PickupSchedule />
             </ChartCard>
         </div>
     );

@@ -7,10 +7,10 @@ afterEach(() => { globalThis.fetch = originalFetch; });
 const signal = () => new AbortController().signal;
 
 test('API callers can read actionable server error details instead of losing them to an offline message', async () => {
-    globalThis.fetch = async () => Response.json({ detail: 'Crew tables are missing. Run backend/crew_schema.sql in Supabase.' }, { status: 503 });
-    const response = await fetchBackend('/crew/workers');
+    globalThis.fetch = async () => Response.json({ detail: 'Schedule table is missing. Run backend/schedule_schema.sql in Supabase.' }, { status: 503 });
+    const response = await fetchBackend('/schedule');
     assert.equal(response.status, 503);
-    assert.match((await response.json()).detail, /crew_schema/);
+    assert.match((await response.json()).detail, /schedule_schema/);
 });
 
 test('login fails on outages or rejected credentials', async () => {

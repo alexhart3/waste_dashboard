@@ -2,7 +2,7 @@
 import argparse
 from pathlib import Path
 
-from utils.route_assignment import load_schedule
+from utils.schedule_data import load_schedule
 
 
 def main():

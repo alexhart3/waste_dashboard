@@ -9,4 +9,3 @@ PyJWT==2.15.1
 python-dotenv
 Pillow==11.3.0
 python-multipart==0.0.20
-ortools~=9.15

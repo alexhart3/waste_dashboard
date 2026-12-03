@@ -8,9 +8,6 @@ export type SaveResult = {
     services: number;
     changed_from_model: number;
     not_in_data: number;
-    planning_error?: string | null;
-    /** Totals of the re-planned crew routes, or null when there is no crew yet. */
-    routes: { stops: number; unstaffed_stops: number; overtime_lifts?: number; two_truck_days?: number } | null;
 };
 
 async function call<T>(token: string, init: RequestInit = {}, timeoutMs?: number): Promise<T> {
@@ -33,7 +30,6 @@ async function call<T>(token: string, init: RequestInit = {}, timeoutMs?: number
 
 export const scheduleApi = {
     get: (token: string, signal?: AbortSignal) => call<{ saved: SavedSchedule | null }>(token, { signal }).then((r) => r.saved),
-    // Saving also re-plans the crew's routes with OR-Tools (up to ~8 s on the server).
     save: (token: string, assignments: ScheduleAssignment[]) =>
         call<SaveResult>(token, { method: "POST", body: JSON.stringify({ assignments }) }, 45_000),
 };

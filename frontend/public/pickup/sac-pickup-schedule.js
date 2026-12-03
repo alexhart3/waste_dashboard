@@ -12,7 +12,7 @@
  *   theme              "auto" (default), "light" or "dark"
  *   day                day the route plan opens on, MON..SAT (default TUE)
  *   heading            title text; heading="" hides the title block
- *   max-lifts-per-day  optional crew/truck capacity; days above it are flagged
+ *   max-lifts-per-day  optional provider workload reference; days above it are flagged
  *   storage-key        localStorage key for saved edits (default "sac-pickup-schedule")
  *   save-url           optional endpoint; "Save to server" POSTs the schedule as JSON
  *   readonly           hide the scheduler's editing controls
@@ -589,7 +589,7 @@
         ...['', ...STREAMS].map((v) => h('option', { value: v, selected: v === this.state.stream }, v ? this._label(v) : 'All streams')));
       fill();
       return h('section', {},
-        h('h3', {}, 'Daily route plan'),
+        h('h3', {}, 'Pickups by day'),
         h('p', { class: 'muted' }, 'Every stop on your schedule for the chosen day, in time-window order.'),
         h('div', { class: 'controls' }, h('div', { class: 'controls', role: 'group', 'aria-label': 'Day' }, ...tabs), sel),
         count,

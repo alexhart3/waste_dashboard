@@ -49,7 +49,7 @@ export type ScheduledService = {
 type Props = {
   /** Which parts to show, in order. */
   sections?: string;
-  /** Crew/truck capacity in container lifts per day; days above it turn red. */
+  /** Optional daily workload reference supplied by the collection provider. */
   maxLiftsPerDay?: number;
   /** Backend endpoint for the "Save to server" button (POST JSON). Omit to hide the button. */
   saveUrl?: string;
@@ -82,7 +82,7 @@ function loadWidget(): Promise<void> {
 
 export default function PickupSchedule({
   sections = "summary,chart,scheduler,route,moves,times,audit,oncall,method",
-  maxLiftsPerDay = 100,
+  maxLiftsPerDay,
   saveUrl,
   readOnly = false,
   onScheduleChange,
@@ -118,7 +118,7 @@ export default function PickupSchedule({
       heading=""
       sections={sections}
       stream-labels={STREAM_LABELS}
-      max-lifts-per-day={String(maxLiftsPerDay)}
+      max-lifts-per-day={maxLiftsPerDay === undefined ? undefined : String(maxLiftsPerDay)}
       save-url={saveUrl}
       readonly={readOnly ? "" : undefined}
       style={THEME}

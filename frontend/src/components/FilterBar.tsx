@@ -8,9 +8,9 @@ import ExportPdfButton from "./ExportPdfButton";
 
 export default function FilterBar() {
   const { filters, setFilters, resetFilters, options, filteredPickups, filteredSchedule } = useDashboardData();
-  // The Schedule and Crew pages have their own controls; these pickup-record filters do not apply to them.
+  // The Schedule page has its own controls; these pickup-record filters do not apply to it.
   const path = usePathname();
-  if (path === "/schedule" || path === "/crew") return null;
+  if (path === "/schedule") return null;
 
   return (
     <section className="filters" aria-label="Dashboard filters">
