@@ -17,6 +17,7 @@
  *   save-url           optional endpoint; "Save to server" POSTs the schedule as JSON
  *   readonly           hide the scheduler's editing controls
  *   stream-labels      rename waste streams, e.g. "Trash=Landfill,Organics=Compost"
+ *   oncall-href        optional page for on-call requests; adds "+ Add event" and "Request a pickup" links to the on-call section
  *
  * JavaScript API
  *   el.data = bundle                    pass data directly instead of src
@@ -645,6 +646,9 @@
       return h('section', {},
         h('h3', {}, 'On-call and event service'),
         h('p', { class: 'muted' }, 'Roll-offs and temporary or event accounts: call these in rather than running them on a fixed day.'),
+        this.getAttribute('oncall-href') ? h('div', { class: 'controls' },
+          h('a', { class: 'btn primary', href: this.getAttribute('oncall-href') + '#add-event' }, '+ Add event'),
+          h('a', { class: 'btn', href: this.getAttribute('oncall-href') + '#oncall' }, 'Request a pickup')) : null,
         h('div', { class: 'wrap' }, h('table', {},
           h('thead', {}, h('tr', {}, ...['Type', 'Location', 'Stream', 'Containers', 'Size', 'What to do'].map((t, i) => h('th', { class: i === 3 ? 'num' : null }, t)))),
           h('tbody', {}, ...rows.map((r) => h('tr', {}, h('td', {}, r.type), h('td', {}, r.location), h('td', {}, this._pill(r.stream)),

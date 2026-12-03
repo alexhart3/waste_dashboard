@@ -2,6 +2,7 @@
 
 import { createContext, ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { fetchDashboardData } from "@/lib/dashboardApi";
+import { periodName, previousRange } from "@/lib/kpis";
 import { CollectionCostRecord, DashboardPayload, ScheduleRecord } from "@/types/dashboard";
 import { PickupRecord, WasteStream } from "@/types/pickup";
 import { useAuth } from "./AuthGate";
@@ -35,6 +36,11 @@ type DashboardDataContextValue = {
     resetFilters: () => void;
     filteredPickups: PickupRecord[];
     filteredSchedule: ScheduleRecord[];
+    /** Every pickup, ignoring the filters (the Schedule tab's pickup review uses these). */
+    allPickups: PickupRecord[];
+    /** The same number of days just before the selected dates, same other filters (for "vs last month" on the cards).
+     * null when no date range is set or there's no data that far back. */
+    previous: { name: string; pickups: PickupRecord[]; schedule: ScheduleRecord[] } | null;
     costs: CollectionCostRecord[];
     options: {
         containerSizes: string[];
@@ -123,6 +129,17 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
             filteredPickups: payload.pickups.filter((row) =>
                 inDateRange(row.collectedAt) && matchesDetails(row, filters),
             ),
+            allPickups: payload.pickups,
+            previous: (() => {
+                const range = previousRange(filters.startDate, filters.endDate);
+                if (!range || !dates.length || dates[0] > range.end) return null;
+                const inPrev = (date: string) => { const day = dateOf(date); return day >= range.start && day <= range.end; };
+                return {
+                    name: periodName(filters.startDate, filters.endDate),
+                    pickups: payload.pickups.filter((row) => inPrev(row.collectedAt) && matchesDetails(row, filters)),
+                    schedule: payload.schedule.filter((row) => inPrev(row.scheduledAt) && matchesDetails(row, filters)),
+                };
+            })(),
             filteredSchedule: payload.schedule.filter((row) =>
                 inDateRange(row.scheduledAt) && matchesDetails(row, filters),
             ),

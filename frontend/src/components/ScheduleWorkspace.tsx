@@ -1,26 +1,29 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "./AuthGate";
 import ChartCard from "./ChartCard";
 import ExportSchedulePdfButton from "./ExportSchedulePdfButton";
+import PickupReview from "./PickupReview";
 import PickupSchedule from "./PickupSchedule";
 import { SignInRequiredError } from "@/lib/authApi";
-import { sameSchedule, scheduleApi, type SavedSchedule, type ScheduleAssignment } from "@/lib/scheduleApi";
+import type { ReviewService } from "@/lib/pickupReview";
+import { sameSchedule, scheduleApi, type SavedSchedule, type ScheduleAssignment, type ScheduleHistory, type Season } from "@/lib/scheduleApi";
 import { matchUpload, type Service, type UploadResult } from "@/lib/scheduleUpload";
 import { readSpreadsheet } from "@/lib/readSpreadsheet";
 import { resolvedSchedule } from "@/lib/scheduleState";
 
 type Widget = HTMLElement & {
     ready?: boolean;
-    data?: { schedule: (Service & { recommended_days: string })[] };
+    data?: { schedule: (Service & ReviewService & { recommended_days: string })[] };
     getSchedule?: () => { key: string; days: string[] }[];
     setSchedule?: (list: ScheduleAssignment[]) => number;
 };
 type Banner = { tone: "good" | "warn" | "crit"; text: string; action?: "load-team" | "crew" | "retry-team" } | null;
 
-const LOCAL_KEY = "sac-pickup-schedule"; // where the widget keeps this browser's edits
+// where the widget keeps this browser's edits (break-season edits are kept apart from the semester's)
+const localKey = (season: Season) => (season === "break" ? "sac-pickup-schedule-break" : "sac-pickup-schedule");
 const findWidget = () => document.querySelector<Widget>("sac-pickup-schedule");
 const current = (el: Widget): ScheduleAssignment[] => (el.getSchedule?.() ?? []).map((r) => ({ key: r.key, days: r.days }));
 const modelDays = (el: Widget): ScheduleAssignment[] =>
@@ -30,15 +33,23 @@ const STREAM_LABEL: Record<string, string> = { Trash: "Landfill", Organics: "Com
 const dayList = (days: string[]) => (days.length ? days.map((d) => d[0] + d.slice(1).toLowerCase()).join("/") : "none");
 type Upload = UploadResult & { file: string; changes: { key: string; location: string; stream: string; from: string[]; to: string[] }[] };
 
-const localSavedAt = () => {
-    try { return JSON.parse(localStorage.getItem(LOCAL_KEY) || "null")?.saved ?? null; } catch { return null; }
+const localSavedAt = (season: Season) => {
+    try { return JSON.parse(localStorage.getItem(localKey(season)) || "null")?.saved ?? null; } catch { return null; }
 };
 
 /**
  * The Schedule tab: the pickup-day planner plus the team schedule. Saving stores the days on the server for
  * everyone and re-plans the crew's routes on them; opening the tab loads the team schedule.
  */
-export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: number }) {
+export default function ScheduleWorkspace({ maxLiftsPerDay, season = "semester", seasonSince = null, isCurrentSeason = true }: {
+    maxLiftsPerDay: number;
+    /** Which season's schedule this is: "semester", or "break" (summer and other breaks). */
+    season?: Season;
+    /** When the crew switched to the current season: pickups logged before it don't count in the review. */
+    seasonSince?: string | null;
+    /** False while someone looks at (or plans) the other season's schedule: saving it doesn't change today's routes. */
+    isCurrentSeason?: boolean;
+}) {
     const { token, signOut } = useAuth();
     const [team, setTeam] = useState<SavedSchedule | null | undefined>(undefined); // undefined = not loaded yet
     const [widgetReady, setWidgetReady] = useState(false);
@@ -47,6 +58,9 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
     const [banner, setBanner] = useState<Banner>(null);
     const [upload, setUpload] = useState<Upload | null>(null);
     const [loadAttempt, setLoadAttempt] = useState(0);
+    const [history, setHistory] = useState<ScheduleHistory | null>(null);
+    const [modelData, setModelData] = useState<NonNullable<Widget["data"]> | null>(null);
+    const [openedAt] = useState(() => Date.now());
     const fileInput = useRef<HTMLInputElement>(null);
     const baseline = useRef<ScheduleAssignment[] | null>(null); // what "no unsaved changes" means
     const applying = useRef(false);
@@ -57,10 +71,27 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
         setBanner({ tone: "crit", text: e instanceof Error ? e.message : "Something went wrong. Please try again." });
     }, [signOut]);
 
+    // the saved schedules the pickup review needs to know when each service's days changed; reloaded after every save
+    const savedAt = team?.saved_at ?? null;
+    useEffect(() => {
+        const controller = new AbortController();
+        scheduleApi.history(token, season, controller.signal)
+            .then(setHistory)
+            .catch((e) => { if (!controller.signal.aborted) { setHistory({ versions: [] }); if (e instanceof SignInRequiredError) signOut(); } });
+        return () => controller.abort();
+    }, [token, signOut, savedAt, season]);
+
+    // the days the crew runs now: the team schedule over the model's days
+    const currentDays = useMemo(() => {
+        const days = new Map((modelData?.schedule ?? []).map((r) => [r.key, (r.recommended_days || "").split("/").filter(Boolean)]));
+        for (const a of team?.assignments ?? []) if (days.has(a.key)) days.set(a.key, a.days);
+        return days;
+    }, [modelData, team]);
+
     // load the team schedule
     useEffect(() => {
         const controller = new AbortController();
-        scheduleApi.get(token, controller.signal)
+        scheduleApi.get(token, season, controller.signal)
             .then((saved) => setTeam(saved))
             .catch((e) => {
                 if (controller.signal.aborted) return;
@@ -68,11 +99,15 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
                 setBanner({ tone: "crit", text: `${e instanceof Error ? e.message : "Could not load the team schedule."} Retry before saving changes.`, action: "retry-team" });
             });
         return () => controller.abort();
-    }, [token, signOut, loadAttempt]);
+    }, [token, signOut, loadAttempt, season]);
 
     // widget events: ready, and every edit
     useEffect(() => {
-        const onReady = () => setWidgetReady(true);
+        const onReady = () => {
+            setWidgetReady(true);
+            const data = findWidget()?.data;
+            if (data) setModelData(data);
+        };
         const onEdit = () => {
             const el = findWidget();
             if (applying.current || !el || !baseline.current) return;
@@ -113,7 +148,7 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
             baseline.current = teamDays;
             setDirty(false);
             setBanner({ tone: "good", text: `Showing the team schedule saved ${when(team.saved_at)}.` });
-        } else if (Date.parse(localSavedAt() ?? "") > Date.parse(team.saved_at ?? "")) {
+        } else if (Date.parse(localSavedAt(season) ?? "") > Date.parse(team.saved_at ?? "")) {
             baseline.current = teamDays;
             setDirty(true);
             setBanner({ tone: "warn", text: `This browser has changes made after the team schedule was saved (${when(team.saved_at)}). Save them for the team, or load the team schedule.`, action: "load-team" });
@@ -121,7 +156,7 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
             applyTeam(team);
             setBanner({ tone: "good", text: `Loaded the team schedule saved ${when(team.saved_at)}.` });
         }
-    }, [widgetReady, team, applyTeam]);
+    }, [widgetReady, team, applyTeam, season]);
 
     async function onFile(file: File | undefined) {
         const el = findWidget();
@@ -153,13 +188,23 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
         if (thenSave) void save();
     }
 
+    function applyReview(changes: ScheduleAssignment[], thenSave: boolean) {
+        const el = findWidget();
+        if (!el?.setSchedule || !changes.length) return;
+        el.setSchedule(changes);
+        const n = changes.length;
+        setBanner({ tone: "good", text: `Approved ${n} pickup review change${n === 1 ? "" : "s"}. ` +
+            (thenSave ? "Saving for the team…" : "Press Save schedule to share it and re-plan crew routes.") });
+        if (thenSave) void save();
+    }
+
     async function save() {
         const el = findWidget();
         if (!el || busy || team === undefined) return;
         setBusy(true);
         setBanner({ tone: "good", text: "Saving the schedule and re-planning crew routes…" });
         try {
-            const result = await scheduleApi.save(token, current(el));
+            const result = await scheduleApi.save(token, current(el), season);
             setTeam(result.saved);
             baseline.current = resolvedSchedule(modelDays(el), result.saved.assignments);
             const newerEdits = !sameSchedule(current(el), baseline.current);
@@ -170,7 +215,9 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
                   `${r.unstaffed_stops ? `, ${r.unstaffed_stops} with nobody available` : ""}` +
                   `${r.overtime_lifts ? `, ${r.overtime_lifts} overtime lifts` : ""}.`
                 : result.planning_error ? ` The schedule was saved, but routes could not be updated: ${result.planning_error} Open Crew to retry route assignment.`
-                    : " Add your crew on the Crew page to plan routes from it.";
+                    : !isCurrentSeason
+                        ? ` The crew runs the ${season === "break" ? "semester" : "summer & breaks"} schedule right now; routes switch to this one when you switch seasons.`
+                        : " Add your crew on the Crew page to plan routes from it.";
             setBanner({
                 tone: newerEdits || result.not_in_data || result.planning_error || (r && r.unstaffed_stops) ? "warn" : "good",
                 text: `Saved for the team: ${result.changed_from_model} of ${result.services} services differ from the model's recommended days.${routes}`
@@ -188,7 +235,7 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
     return (
         <div className="grid">
             <ChartCard
-                title="Pickup schedule"
+                title={season === "break" ? "Pickup schedule · summer & breaks" : "Pickup schedule · semester"}
                 subtitle={team
                     ? `Team schedule saved ${when(team.saved_at)}. The Crew page plans routes from it. Overflow risk is a model estimate, assuming bins average 70% full at pickup.`
                     : "Choose pickup days per service, then save them for the team; the Crew page plans routes from the saved days. Overflow risk is a model estimate, assuming bins average 70% full at pickup."}
@@ -219,6 +266,17 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
                         )}
                         {banner.action === "crew" && <Link className="auth-text-button" href="/crew">Open the Crew page</Link>}
                     </p>
+                )}
+                {modelData && team !== undefined && history !== null && (
+                    <PickupReview
+                        services={modelData.schedule}
+                        currentDays={currentDays}
+                        history={history.versions}
+                        dataSince={seasonSince /* readings from before the season switch don't count; new client data doesn't restart anything */}
+                        now={openedAt}
+                        busy={busy || !!upload}
+                        onApprove={applyReview}
+                    />
                 )}
                 {upload && (
                     <section className="upload-preview" aria-label="Uploaded schedule preview">
@@ -265,7 +323,7 @@ export default function ScheduleWorkspace({ maxLiftsPerDay }: { maxLiftsPerDay: 
                         </div>
                     </section>
                 )}
-                <PickupSchedule maxLiftsPerDay={maxLiftsPerDay} />
+                <PickupSchedule maxLiftsPerDay={maxLiftsPerDay} season={season} />
             </ChartCard>
         </div>
     );

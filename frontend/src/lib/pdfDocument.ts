@@ -1,6 +1,7 @@
 import { jsPDF, AcroFormTextField } from "jspdf";
 import { autoTable, type RowInput } from "jspdf-autotable";
-import { EXCESS_BELOW, UNUSUAL_COST_CHANGE, type GroupStats, type ReportModel } from "./pdfReport";
+import { EXCESS_BELOW, UNUSUAL_COST_CHANGE, type GroupStats, type ReportModel } from "./pdfReport.ts";
+import type { InvoiceRow } from "./invoiceRows.ts";
 
 // Colors from globals.css (light mode).
 const INK = "#0f1623";
@@ -26,8 +27,11 @@ const W = PAGE.w - PAGE.m * 2;
 
 type Doc = jsPDF & { lastAutoTable?: { finalY: number } };
 
-/** Builds the report PDF. Returns the file as a Blob. */
-export function createReportPdf(model: ReportModel): Blob {
+/**
+ * Builds the report PDF. Returns the file as a Blob. `invoice` sets the rows of the Invoice record pages (edited
+ * before export) and how many blank rows follow; without it, the missing invoices plus blank rows to fill a page.
+ */
+export function createReportPdf(model: ReportModel, invoice?: { rows: InvoiceRow[]; blankRows: number }): Blob {
     const doc = new jsPDF({ unit: "pt", format: "letter" }) as Doc;
     doc.setProperties({ title: model.title, subject: model.filterSummary.join(" · "), creator: "Waste Collection Dashboard" });
     let y = PAGE.m;
@@ -182,7 +186,12 @@ export function createReportPdf(model: ReportModel): Blob {
         y += 14;
     }
 
-    // ---------- fillable invoice record page
+    // ---------- fillable invoice record pages: every row given, plus blank rows, over as many pages as it takes
+    const invoiceRows: InvoiceRow[] = invoice?.rows ?? model.missingCosts.map((m) => ({
+        id: `${m.building}-${m.month}`, building: m.building, month: m.month, expected: money(m.expectedCents),
+        invoice: "", amount: "", received: "", initials: "", missing: true,
+    }));
+    const blankRows = invoice ? invoice.blankRows : Math.max(18 - invoiceRows.length, 4);
     doc.addPage();
     y = PAGE.m;
     doc.setFont("helvetica", "bold").setFontSize(16).setTextColor(INK).text("Invoice record", PAGE.m, y + 10);
@@ -194,31 +203,42 @@ export function createReportPdf(model: ReportModel): Blob {
     doc.text(intro, PAGE.m, y);
     y += intro.length * 11 + 8;
 
-    const cols: [string, string, number][] = [["Location", "building", 0.25], ["Month", "month", 0.11], ["Expected", "expected", 0.11],
+    const cols: [string, keyof InvoiceRow, number][] = [["Location", "building", 0.25], ["Month", "month", 0.11], ["Expected", "expected", 0.11],
         ["Invoice #", "invoice", 0.15], ["Amount $", "amount", 0.12], ["Received", "received", 0.14], ["Initials", "initials", 0.12]];
     const rowH = 22;
-    doc.setFillColor(PANEL).rect(PAGE.m, y, W, 18, "F");
-    let x = PAGE.m;
-    doc.setFont("helvetica", "bold").setFontSize(7).setTextColor(MUTED);
-    for (const [label, , frac] of cols) { doc.text(label.toUpperCase(), x + 4, y + 12); x += frac * W; }
-    y += 18;
+    const bottom = PAGE.h - 50; // leave room for the footer
+    const header = (continued: boolean) => {
+        if (continued) {
+            doc.setFont("helvetica", "bold").setFontSize(10).setTextColor(INK).text("Invoice record (continued)", PAGE.m, y + 8);
+            y += 18;
+        }
+        doc.setFillColor(PANEL).rect(PAGE.m, y, W, 18, "F");
+        let hx = PAGE.m;
+        doc.setFont("helvetica", "bold").setFontSize(7).setTextColor(MUTED);
+        for (const [label, , frac] of cols) { doc.text(label.toUpperCase(), hx + 4, y + 12); hx += frac * W; }
+        y += 18;
+    };
+    header(false);
 
-    const prefilled = model.missingCosts.slice(0, 20).map((m) => ({ building: m.building, month: m.month, expected: money(m.expectedCents) }));
-    const rows = Math.max(prefilled.length + 4, 18);
-    for (let r = 0; r < rows; r++) {
-        if (y + rowH > PAGE.h - 130) break;
-        const pre = prefilled[r] as Record<string, string> | undefined;
-        x = PAGE.m;
+    const cellText = (r: InvoiceRow | undefined, key: keyof InvoiceRow) => {
+        const v = String(r?.[key] ?? "");
+        return key === "month" && /^\d{4}-\d{2}$/.test(v) ? monthLabel(v) : v;
+    };
+    const total = invoiceRows.length + blankRows;
+    for (let r = 0; r < total; r++) {
+        if (y + rowH > bottom) { doc.addPage(); y = PAGE.m; header(true); }
+        const pre = invoiceRows[r];
+        let x = PAGE.m;
         for (const [, key, frac] of cols) {
             const w = frac * W;
             if (key === "expected") {
-                doc.setFont("helvetica", "normal").setFontSize(7.5).setTextColor(MUTED).text(pre?.expected ?? "", x + w - 4, y + 14, { align: "right" });
+                doc.setFont("helvetica", "normal").setFontSize(7.5).setTextColor(MUTED).text(cellText(pre, key), x + w - 4, y + 14, { align: "right" });
             } else {
                 const f = new AcroFormTextField();
                 f.fieldName = `invoice_${r}_${key}`;
                 f.x = x + 1.5; f.y = y + 3; f.width = w - 3; f.height = rowH - 6;
                 f.fontSize = 7.5;
-                f.value = pre?.[key] ?? "";
+                f.value = cellText(pre, key);
                 doc.addField(f);
                 doc.setDrawColor("#b9c0cb").setLineWidth(0.5).rect(f.x, f.y, f.width, f.height);
             }
@@ -227,6 +247,7 @@ export function createReportPdf(model: ReportModel): Blob {
         doc.setDrawColor(LINE).line(PAGE.m, y + rowH, PAGE.m + W, y + rowH);
         y += rowH;
     }
+    if (y + 12 + 5 + 50 + 30 > bottom) { doc.addPage(); y = PAGE.m; } // notes and sign-off stay together
     y += 12;
     doc.setFont("helvetica", "bold").setFontSize(8.5).setTextColor(INK).text("Notes", PAGE.m, y);
     y += 5;

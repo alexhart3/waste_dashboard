@@ -110,6 +110,9 @@ def get_dashboard_data():
         pickups.append({
             "id": pickup_public_id(row["form_id"]),
             "photoUrl": signed_photos.get(row.get("photo_url")) if str(row.get("photo_url", "")).startswith(PHOTO_PREFIX) else row.get("photo_url"),
+            # Optional link from the bin to a scheduled service ("201003-Trash"); the pickup review
+            # matches on building name and waste stream when it's not set.
+            "serviceKey": clean_text(dumpster.get("service_key"), None),
             "collectedAt": collected_at,
             "driver": clean_text(row.get("driver_name"), clean_text(row.get("employee_id"), "Unknown driver")),
             "building": clean_text(dumpster.get("building_group"), "Unknown building"),

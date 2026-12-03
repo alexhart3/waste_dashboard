@@ -57,7 +57,24 @@ type Props = {
   readOnly?: boolean;
   /** Called with the full schedule after every edit. */
   onScheduleChange?: (schedule: ScheduledService[]) => void;
+  /** "break": plan from the model's summer days (summer and other breaks), with edits kept apart from the semester's. */
+  season?: "semester" | "break";
 };
+
+type Row = Record<string, unknown> & { recommended_days?: string; summer_days?: string; pickups_per_week?: number; summer_pickups_per_week?: number };
+
+/** The model data for the break season: summer days as the recommended days (semester days kept as semester_days). */
+export function breakSeasonData<T extends { schedule: Row[] }>(data: T): T {
+  return {
+    ...data,
+    schedule: data.schedule.map((r) => ({
+      ...r,
+      semester_days: r.recommended_days,
+      recommended_days: r.summer_days || r.recommended_days,
+      pickups_per_week: r.summer_pickups_per_week ?? r.pickups_per_week,
+    })),
+  };
+}
 
 let loading: Promise<void> | null = null;
 
@@ -86,13 +103,25 @@ export default function PickupSchedule({
   saveUrl,
   readOnly = false,
   onScheduleChange,
+  season = "semester",
 }: Props) {
   const ref = useRef<HTMLElement>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    loadWidget().catch(() => setFailed(true));
-  }, []);
+    let cancelled = false;
+    loadWidget()
+      .then(async () => {
+        if (season !== "break") return;
+        // break season: hand the widget the summer days instead of letting it load the semester data itself
+        const res = await fetch(DATA_SRC, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = breakSeasonData(await res.json());
+        if (!cancelled && ref.current) (ref.current as HTMLElement & { data?: unknown }).data = data;
+      })
+      .catch(() => { if (!cancelled) setFailed(true); });
+    return () => { cancelled = true; };
+  }, [season]);
 
   useEffect(() => {
     const el = ref.current;
@@ -114,10 +143,12 @@ export default function PickupSchedule({
   return (
     <sac-pickup-schedule
       ref={ref}
-      src={DATA_SRC}
+      src={season === "break" ? undefined : DATA_SRC}
+      storage-key={season === "break" ? "sac-pickup-schedule-break" : undefined}
       heading=""
       sections={sections}
       stream-labels={STREAM_LABELS}
+      oncall-href={readOnly ? undefined : "/crew"}
       max-lifts-per-day={String(maxLiftsPerDay)}
       save-url={saveUrl}
       readonly={readOnly ? "" : undefined}

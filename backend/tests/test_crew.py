@@ -21,7 +21,7 @@ def schedule(days_for_brighton="MON"):
     def svc(account, location, stream, days, containers=1):
         return {"account": account, "key": f"{account}-{stream}", "location": location, "category": "Academic",
                 "stream": stream, "containers": containers, "size": "4YD", "recommended_days": days,
-                "time_window": "5:00-7:00 AM"}
+                "time_window": "5:00-7:00 AM", "summer_days": days.split("/")[0], "summer_pickups_per_week": 1}
     return {"generated": "2026-12-01", "schedule": [
         svc("1", "ALPINE", "Trash", "MON/WED/FRI", 2),
         svc("2", "ALPINE", "Recycling", "TUE"),
@@ -57,6 +57,10 @@ class FakeTable:
         self.filters.append((column, value))
         return self
 
+    def gte(self, column, value):
+        self.filters.append((column, ("gte", value)))
+        return self
+
     def order(self, column, desc=False):
         self.sort, self.desc = column, desc
         return self
@@ -67,13 +71,17 @@ class FakeTable:
 
     def execute(self):
         rows = self.store.setdefault(self.name, [])
-        match = [r for r in rows if all(r.get(c) == v for c, v in self.filters)]
+        match = [r for r in rows if all((str(r.get(c)) >= v[1]) if isinstance(v, tuple) else r.get(c) == v
+                                        for c, v in self.filters)]
         if self.op == "insert":
             row = {"id": f"id-{next(self.ids)}", "active": True, **self.payload}
             if self.name in (crew.PLANS, crew.SCHEDULES):
                 row["id"] = len(rows) + 1
             if self.name == crew.SCHEDULES:
                 row["saved_at"] = f"2026-12-01T12:00:{len(rows):02d}Z"
+            if self.name == crew.SEASON:
+                row["id"] = len(rows) + 1
+                row["set_at"] = f"2026-12-02T08:00:{len(rows):02d}Z"
             rows.append(row)
             return SimpleNamespace(data=[row])
         if self.op == "update":
@@ -326,3 +334,183 @@ class ScheduleApiTests(ApiTestBase):
     def test_schedule_requires_sign_in(self):
         app.dependency_overrides.pop(require_admin, None)
         self.assertEqual(TestClient(app).get("/schedule").status_code, 401)
+
+
+class ScheduleHistoryTests(ApiTestBase):
+    def test_history_lists_saved_schedules_newest_first(self):
+        empty = self.client.get("/schedule/history")
+        self.assertEqual(empty.status_code, 200, empty.text)
+        self.assertEqual(empty.json(), {"season": "semester", "versions": []})
+        self.client.post("/schedule", json={"assignments": [{"key": "5-Trash", "days": ["TUE"]}]})
+        self.client.post("/schedule", json={"assignments": [{"key": "5-Trash", "days": ["WED"]}]})
+        versions = self.client.get("/schedule/history").json()["versions"]
+        self.assertEqual([v["assignments"][0]["days"] for v in versions], [["WED"], ["TUE"]])
+        self.assertTrue(all(v["saved_at"] for v in versions))
+
+    def test_history_still_answers_without_schedule_data(self):
+        self.data.unlink()
+        self.assertEqual(self.client.get("/schedule/history").json(), {"season": "semester", "versions": []})
+
+    def test_history_requires_sign_in(self):
+        app.dependency_overrides.pop(require_admin, None)
+        self.assertEqual(TestClient(app).get("/schedule/history").status_code, 401)
+
+
+class ShiftApiTests(ApiTestBase):
+    def test_shift_times_are_read_and_stored_as_24_hour(self):
+        r = self.client.post("/crew/workers", json={"name": "Ana", "streams": ["Landfill"], "days": ["MON"],
+                                                    "shift_start": "5:30 am", "shift_end": "2:00 PM"})
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual((r.json()["worker"]["shift_start"], r.json()["worker"]["shift_end"]), ("05:30", "14:00"))
+        default = self.add("Bo", ["Landfill"])
+        self.assertEqual((default["shift_start"], default["shift_end"]), ("05:00", "13:30"))
+
+    def test_bad_shift_times_are_refused(self):
+        for start, end in (("25:00", "13:00"), ("soon", "13:00"), ("08:00", "08:00")):
+            r = self.client.post("/crew/workers", json={"name": "Ana", "streams": ["Landfill"], "days": ["MON"],
+                                                        "shift_start": start, "shift_end": end})
+            self.assertEqual(r.status_code, 422, (start, end))
+
+
+def oncall_setup(case):
+    """One on-call bin (an event bin) in the schedule data, and a fixed "today" (Wed Dec 2, 2026)."""
+    data = schedule()
+    data["oncall"] = [{"account": "9", "key": "9-Trash", "location": "ALUMNI CENTER TEMP", "category": "Athletics/Events",
+                       "stream": "Trash", "containers": 1, "size": "6YD", "type": "Event / temporary"}]
+    data["time_windows"] = [{"category": "Athletics/Events", "time_window": "6:00-9:00 AM (day after event)"}]
+    case.write_schedule(data)
+    p = patch.object(crew, "today", lambda: OnCallTests.TODAY)
+    p.start()
+    case.addCleanup(p.stop)
+
+
+class OnCallTests(ApiTestBase):
+    """Requests for roll-offs and event bins go onto that day's routes and are tracked until done."""
+    TODAY = __import__("datetime").date(2026, 12, 2)  # a Wednesday
+
+    def setUp(self):
+        super().setUp()
+        oncall_setup(self)
+
+    def request(self, when, **extra):
+        return self.client.post("/oncall/requests", json={"service_key": "9-Trash", "requested_for": when, **extra})
+
+    def oncall_stops(self, plan):
+        return [(r["day"], g["location"], g["oncall"][0]["date"]) for r in plan["routes"]
+                for d in r["drivers"] for g in d["groups"] if g.get("oncall")]
+
+    def test_a_request_this_week_lands_on_that_days_route(self):
+        self.add("Ana", ["Landfill", "Recycling", "Compost"])
+        r = self.request("2026-12-04", note="after Thursday's game")  # Friday
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertTrue(r.json()["on_routes"])
+        self.assertEqual(r.json()["routes"]["unstaffed_stops"], 0)
+        plan = self.client.get("/crew/routes").json()["plan"]
+        self.assertEqual(self.oncall_stops(plan), [("FRI", "ALUMNI CENTER TEMP", "2026-12-04")])
+        self.assertEqual(plan["oncall_requests"]["on_routes"], 1)
+
+    def test_marking_it_done_takes_it_off_the_routes(self):
+        self.add("Ana", ["Landfill"])
+        req = self.request("2026-12-04").json()["request"]
+        done = self.client.patch(f"/oncall/requests/{req['id']}", json={"status": "done"})
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertIsNotNone(done.json()["request"]["done_at"])
+        self.assertEqual(self.oncall_stops(self.client.get("/crew/routes").json()["plan"]), [])
+
+    def test_later_requests_wait_and_are_listed(self):
+        r = self.request("2026-12-21")  # next Monday: too far ahead for this week
+        self.assertFalse(r.json()["on_routes"])
+        listing = self.client.get("/oncall").json()
+        self.assertEqual(listing["today"], "2026-12-02")
+        self.assertEqual([s["key"] for s in listing["services"]], ["9-Trash"])
+        self.assertEqual([q["requested_for"] for q in listing["requests"]], ["2026-12-21"])
+
+    def test_bad_requests_are_refused(self):
+        self.assertEqual(self.request("2026-12-01").status_code, 422)   # yesterday
+        self.assertIn("Sundays", self.request("2026-12-06").json()["detail"])
+        self.assertEqual(self.client.post("/oncall/requests", json={"service_key": "5-Trash", "requested_for": "2026-12-04"}).status_code, 422)
+        self.assertEqual(self.client.patch("/oncall/requests/nope", json={"status": "done"}).status_code, 404)
+
+    def test_requires_sign_in(self):
+        app.dependency_overrides.pop(require_admin, None)
+        self.assertEqual(TestClient(app).get("/oncall").status_code, 401)
+
+
+class SeasonTests(ApiTestBase):
+    """Semester and break (summer) each have their own schedule; switching re-plans the routes on the other one."""
+
+    def landfill_days(self, plan):
+        return sorted({r["day"] for r in plan["routes"] if r["stream"] == "Landfill"})
+
+    def test_semester_until_switched(self):
+        self.assertEqual(self.client.get("/schedule/season").json()["season"], "semester")
+
+    def test_switching_to_break_runs_the_summer_days(self):
+        self.add("Ana", ["Landfill", "Recycling", "Compost"])
+        self.assertEqual(self.landfill_days(self.client.post("/crew/routes/assign").json()["plan"]), ["FRI", "MON", "WED"])
+        r = self.client.post("/schedule/season", json={"season": "break"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue(r.json()["changed"])
+        self.assertIsNotNone(r.json()["routes"])
+        plan = self.client.get("/crew/routes").json()["plan"]
+        self.assertEqual(plan["season"], "break")
+        self.assertEqual(self.landfill_days(plan), ["MON"])  # summer: once a week, on the first day
+        again = self.client.post("/schedule/season", json={"season": "break"}).json()
+        self.assertFalse(again["changed"])
+
+    def test_each_season_keeps_its_own_saved_schedule(self):
+        self.client.post("/schedule", json={"assignments": [{"key": "5-Trash", "days": ["TUE"]}]})  # semester
+        self.client.post("/schedule/season", json={"season": "break"})
+        self.assertIsNone(self.client.get("/schedule").json()["saved"])  # nothing saved for the break yet
+        saved = self.client.post("/schedule", json={"assignments": [{"key": "5-Trash", "days": ["WED"]}]}).json()
+        self.assertEqual(saved["season"], "break")
+        self.assertEqual(self.client.get("/schedule").json()["saved"]["assignments"][0]["days"], ["WED"])
+        semester = self.client.get("/schedule", params={"season": "semester"}).json()
+        self.assertEqual(semester["saved"]["assignments"][0]["days"], ["TUE"])
+        self.assertEqual(len(self.client.get("/schedule/history").json()["versions"]), 1)
+        self.assertEqual(len(self.client.get("/schedule/history", params={"season": "semester"}).json()["versions"]), 1)
+
+    def test_unknown_season_is_refused(self):
+        self.assertEqual(self.client.post("/schedule/season", json={"season": "winter"}).status_code, 422)
+
+
+class OnCallEventTests(ApiTestBase):
+    """Add event: the chosen bins are requested for the morning after, in one go."""
+    oncall_stops = OnCallTests.oncall_stops
+
+    def setUp(self):
+        super().setUp()
+        oncall_setup(self)
+        data = json.loads(self.data.read_text(encoding="utf-8"))
+        data["oncall"].append({"account": "9", "key": "9-Recycling", "location": "ALUMNI CENTER TEMP", "category": "Athletics/Events",
+                               "stream": "Recycling", "containers": 4, "size": "64GAL", "type": "Event / temporary"})
+        self.write_schedule(data)
+
+    def event(self, **body):
+        return self.client.post("/oncall/events", json={"name": "Homecoming game", "service_keys": ["9-Trash", "9-Recycling"], **body})
+
+    def test_pickups_are_the_morning_after(self):
+        self.add("Ana", ["Landfill", "Recycling", "Compost"])
+        r = self.event(event_date="2026-12-03")  # Thursday -> Friday
+        self.assertEqual(r.status_code, 201, r.text)
+        body = r.json()
+        self.assertEqual(body["pickup_date"], "2026-12-04")
+        self.assertEqual([q["stream"] for q in body["requests"]], ["Trash", "Recycling"])
+        self.assertTrue(all(q["event_name"] == "Homecoming game" and q["note"] == "After Homecoming game" for q in body["requests"]))
+        plan = self.client.get("/crew/routes").json()["plan"]
+        self.assertEqual(sorted(s[0] for s in self.oncall_stops(plan)), ["FRI", "FRI"])
+
+    def test_saturday_event_is_picked_up_monday(self):
+        self.assertEqual(self.event(event_date="2026-12-05").json()["pickup_date"], "2026-12-07")
+
+    def test_a_chosen_pickup_date_is_used(self):
+        r = self.event(event_date="2026-12-03", pickup_date="2026-12-05", note="stadium lot")
+        self.assertEqual(r.json()["pickup_date"], "2026-12-05")
+        self.assertEqual(r.json()["requests"][0]["note"], "After Homecoming game: stadium lot")
+
+    def test_bad_events_are_refused(self):
+        self.assertEqual(self.event(event_date="2026-11-20").status_code, 422)                         # pickup already passed
+        self.assertEqual(self.event(event_date="2026-12-03", pickup_date="2026-12-02").status_code, 422)  # before the event
+        self.assertEqual(self.event(event_date="2026-12-03", pickup_date="2026-12-06").status_code, 422)  # Sunday
+        self.assertEqual(self.event(event_date="2026-12-03", service_keys=["5-Trash"]).status_code, 422)  # not on call
+        self.assertEqual(self.event(event_date="2026-12-03", service_keys=[]).status_code, 422)

@@ -2,13 +2,15 @@
 import logging
 import os
 import copy
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException
 from postgrest import APIError
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from utils import route_assignment as ra
 from utils.registry import pickup_write_client as database
@@ -17,6 +19,8 @@ router = APIRouter(prefix="/crew", tags=["crew"])
 logger = logging.getLogger(__name__)
 
 WORKERS, PLANS, SCHEDULES = "crew_workers", "crew_route_plans", "pickup_schedules"
+SEASON, ONCALL = "schedule_season", "oncall_requests"
+CAMPUS_TZ = ZoneInfo("America/Los_Angeles")  # "today" for on-call requests is campus time, not the server's
 DEFAULT_SCHEDULE = Path(__file__).resolve().parents[2] / "frontend" / "public" / "pickup" / "pickup-data.json"
 BUNDLED_SCHEDULE = Path(__file__).resolve().parents[1] / "data" / "pickup-data.json"
 
@@ -38,6 +42,22 @@ def load_model_schedule():
         raise HTTPException(503, f"Schedule data could not be read: {error}")
 
 
+def parse_clock(value) -> Optional[str]:
+    """'5:30 AM', '05:30', '17:00', '5pm' -> 24-hour 'HH:MM'; None if it isn't a time."""
+    m = re.fullmatch(r"\s*(\d{1,2})(?::(\d{2}))?\s*([AaPp])\.?\s*[Mm]?\.?\s*|\s*(\d{1,2}):(\d{2})\s*", str(value or ""))
+    if not m:
+        return None
+    if m.group(4) is not None:
+        h, mins = int(m.group(4)), int(m.group(5))
+    else:
+        h, mins = int(m.group(1)) % 12 + (12 if m.group(3).lower() == "p" else 0), int(m.group(2) or 0)
+        if int(m.group(1)) > 12:
+            return None
+    if h > 23 or mins > 59:
+        return None
+    return f"{h:02d}:{mins:02d}"
+
+
 class WorkerIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     employee_id: Optional[str] = Field(default=None, max_length=40)
@@ -46,7 +66,24 @@ class WorkerIn(BaseModel):
     max_lifts_per_shift: int = Field(default=40, ge=1, le=500)
     # extra lifts this person can take on a day when the crew is short (overtime); 0 = never
     overtime_lifts: int = Field(default=10, ge=0, le=200)
+    # hours this person works, 24-hour "HH:MM" (also accepts "5:30 AM"); routes only give them stops in these hours
+    shift_start: str = Field(default=ra.DEFAULT_SHIFT[0], max_length=10)
+    shift_end: str = Field(default=ra.DEFAULT_SHIFT[1], max_length=10)
     active: bool = True
+
+    @field_validator("shift_start", "shift_end")
+    @classmethod
+    def check_time(cls, v: str):
+        parsed = parse_clock(v)
+        if parsed is None:
+            raise ValueError(f"Couldn't read the time '{v}'. Use a time like 05:30 or 5:30 AM.")
+        return parsed
+
+    @model_validator(mode="after")
+    def check_shift(self):
+        if self.shift_start == self.shift_end:
+            raise ValueError("The shift has to end at a different time than it starts.")
+        return self
 
     @field_validator("name")
     @classmethod
@@ -101,14 +138,51 @@ def latest_plan():
     return rows[0] if rows else None
 
 
-def latest_saved_schedule():
-    rows = run(database().table(SCHEDULES).select("*").order("id", desc=True).limit(1), "load the saved schedule")
-    return rows[0] if rows else None
+def current_season():
+    """{"season": "semester" | "break", "set_at": ...}. Semester when it was never set (or the table is missing)."""
+    try:
+        rows = database().table(SEASON).select("*").order("id", desc=True).limit(1).execute().data or []
+    except Exception as error:
+        logger.warning("Season unavailable: %s", error)
+        rows = []
+    row = rows[0] if rows else {}
+    season = row.get("season") if row.get("season") in ra.SEASONS else "semester"
+    return {"season": season, "set_at": row.get("set_at")}
+
+
+def latest_saved_schedule(season: str | None = None):
+    """The team's latest saved schedule for a season (the current season when not given). Schedules saved before
+    seasons existed count as semester schedules."""
+    season = season or current_season()["season"]
+    rows = run(database().table(SCHEDULES).select("*").order("id", desc=True).limit(50), "load the saved schedule")
+    return next((r for r in rows if (r.get("season") or "semester") == season), None)
+
+
+def load_season_model(season: str | None = None):
+    """The model's days for a season: semester days, or summer days during breaks."""
+    return ra.for_season(load_model_schedule(), season or current_season()["season"])
+
+
+def open_oncall_requests():
+    """Requested on-call pickups (roll-offs, event bins) that haven't been done or cancelled. An empty list when the
+    table hasn't been created yet, so the routes still work without it."""
+    try:
+        return database().table(ONCALL).select("*").eq("status", "requested").execute().data or []
+    except Exception as error:  # table missing, or Supabase unreachable: plan the regular schedule only
+        logger.warning("On-call requests unavailable: %s", error)
+        return []
+
+
+def today():
+    return datetime.now(CAMPUS_TZ).date()
 
 
 def load_schedule():
-    """What the crew runs: the model's days, with the team's saved Schedule-tab edits applied."""
-    return ra.apply_saved_schedule(load_model_schedule(), latest_saved_schedule())
+    """What the crew runs: the current season's model days, with the team's saved Schedule-tab edits applied, plus
+    this week's on-call requests as one-off stops."""
+    season = current_season()["season"]
+    schedule = ra.apply_saved_schedule(load_season_model(season), latest_saved_schedule(season))
+    return ra.add_oncall_requests(schedule, open_oncall_requests(), today())
 
 
 def assign_and_save(schedule, workers):
@@ -120,6 +194,14 @@ def assign_and_save(schedule, workers):
     run(database().table(PLANS).insert({"data_version": plan["data_version"], "workers_version": plan["workers_version"],
                                       "plan": plan}), "save the route plan")
     return plan
+
+
+def replan():
+    """Re-plan the routes from the current schedule (if there is an active crew). Returns the plan's totals or None."""
+    workers = list_workers()
+    if not any(w.get("active", True) for w in workers):
+        return None
+    return assign_and_save(load_schedule(), workers)["totals"]
 
 
 def stale_reasons(row, schedule, workers):

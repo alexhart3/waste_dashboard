@@ -8,13 +8,14 @@ export type SaveResult = {
     services: number;
     changed_from_model: number;
     not_in_data: number;
-    planning_error?: string | null;
     /** Totals of the re-planned crew routes, or null when there is no crew yet. */
     routes: { stops: number; unstaffed_stops: number; overtime_lifts?: number; two_truck_days?: number } | null;
+    /** Set when the schedule was saved but the routes couldn't be re-planned. */
+    planning_error?: string | null;
 };
 
-async function call<T>(token: string, init: RequestInit = {}, timeoutMs?: number): Promise<T> {
-    const response = await fetchBackend("/schedule", {
+async function call<T>(token: string, init: RequestInit = {}, timeoutMs?: number, path = ""): Promise<T> {
+    const response = await fetchBackend(`/schedule${path}`, {
         ...init,
         cache: "no-store",
         headers: { Authorization: `Bearer ${token}`, ...(init.body ? { "Content-Type": "application/json" } : {}) },
@@ -31,11 +32,24 @@ async function call<T>(token: string, init: RequestInit = {}, timeoutMs?: number
     return response.json() as Promise<T>;
 }
 
+export type ScheduleHistory = { versions: SavedSchedule[] };
+/** "semester", or "break" (summer and other breaks): which schedule the crew runs. Each has its own saved schedule. */
+export type Season = "semester" | "break";
+export type SeasonState = { season: Season; set_at: string | null };
+const q = (season: Season) => `?season=${season}`;
+
 export const scheduleApi = {
-    get: (token: string, signal?: AbortSignal) => call<{ saved: SavedSchedule | null }>(token, { signal }).then((r) => r.saved),
-    // Saving also re-plans the crew's routes with OR-Tools (up to ~8 s on the server).
-    save: (token: string, assignments: ScheduleAssignment[]) =>
-        call<SaveResult>(token, { method: "POST", body: JSON.stringify({ assignments }) }, 45_000),
+    get: (token: string, season: Season, signal?: AbortSignal) =>
+        call<{ saved: SavedSchedule | null }>(token, { signal }, undefined, q(season)).then((r) => r.saved),
+    /** Recent saved schedules for a season, newest first. */
+    history: (token: string, season: Season, signal?: AbortSignal) => call<ScheduleHistory>(token, { signal }, undefined, `/history${q(season)}`),
+    // Saving also re-plans the crew's routes with OR-Tools (up to ~8 s on the server) when it's the current season.
+    save: (token: string, assignments: ScheduleAssignment[], season: Season) =>
+        call<SaveResult>(token, { method: "POST", body: JSON.stringify({ assignments, season }) }, 45_000),
+    season: (token: string, signal?: AbortSignal) => call<SeasonState>(token, { signal }, undefined, "/season"),
+    /** Switch seasons; re-plans the routes on the new season's days. */
+    setSeason: (token: string, season: Season) =>
+        call<SeasonState & { changed: boolean; routes: SaveResult["routes"]; planning_error?: string | null }>(token, { method: "POST", body: JSON.stringify({ season }) }, 45_000, "/season"),
 };
 
 /** Same days for every service in both lists (order of services and days ignored). */

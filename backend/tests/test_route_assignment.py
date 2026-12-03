@@ -155,3 +155,59 @@ class AssignTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShiftHoursTests(unittest.TestCase):
+    """Workers only get stops whose time window falls in their shift, and their stops must fit in their hours."""
+
+    def plan(self, workers, schedule):
+        return assign_routes(workers, schedule, time_limit_s=5)
+
+    def day_schedule(self, *rows):
+        return {"generated": "2026-12-01", "schedule": list(rows)}
+
+    def test_stops_go_to_whoever_is_on_shift(self):
+        schedule = self.day_schedule(service("1", "ALPINE", "Trash", "MON", 2, "5:00-7:00 AM"),
+                                     service("2", "MT WHITNEY", "Trash", "MON", 2, "8:00-10:00 AM"))
+        early = {**worker("e", "Early", ["Landfill"]), "shift_start": "05:00", "shift_end": "08:00"}
+        late = {**worker("l", "Late", ["Landfill"]), "shift_start": "08:00", "shift_end": "16:30"}
+        plan = self.plan([early, late], schedule)
+        by_stop = {g["location"]: d["name"] for r in plan["routes"] for d in r["drivers"] for g in d["groups"]}
+        self.assertEqual(by_stop, {"ALPINE": "Early", "MT WHITNEY": "Late"})
+        sheet = next(w for w in plan["workers"] if w["name"] == "Late")
+        self.assertEqual((sheet["shift_start"], sheet["shift_end"]), ("8:00 AM", "4:30 PM"))
+
+    def test_nobody_on_shift_is_reported_with_the_reason(self):
+        schedule = self.day_schedule(service("2", "MT WHITNEY", "Trash", "MON", 2, "8:00-10:00 AM"))
+        early = {**worker("e", "Early", ["Landfill"]), "shift_start": "04:00", "shift_end": "07:45"}
+        plan = self.plan([early], schedule)
+        missing = plan["routes"][0]["unstaffed"]
+        self.assertEqual(len(missing), 1)
+        self.assertIn("on shift during 8:00-10:00 AM", missing[0]["reason"])
+
+    def test_a_little_overlap_is_not_enough(self):
+        schedule = self.day_schedule(service("1", "ALPINE", "Trash", "MON", 1, "5:00-7:00 AM"))
+        starts_late = {**worker("a", "Al", ["Landfill"]), "shift_start": "06:45", "shift_end": "15:00"}  # 15 min of the window
+        self.assertEqual(self.plan([starts_late], schedule)["totals"]["unstaffed_stops"], 1)
+
+    def test_too_much_work_in_one_window_is_shared(self):
+        # 25 lifts × 3 min = 75 min each; two of them don't fit one driver's 2-hour window
+        schedule = self.day_schedule(service("1", "ALPINE", "Trash", "MON", 25, "5:00-7:00 AM"),
+                                     service("2", "BRIGHTON", "Trash", "MON", 25, "5:00-7:00 AM"))
+        a = {**worker("a", "Al", ["Landfill"], cap=100), "shift_start": "05:00", "shift_end": "13:30"}
+        b = {**worker("b", "Bo", ["Landfill"], cap=100), "shift_start": "05:00", "shift_end": "13:30"}
+        plan = self.plan([a, b], schedule)
+        self.assertEqual(plan["totals"]["unstaffed_stops"], 0)
+        self.assertEqual(len(plan["routes"][0]["drivers"]), 2)
+        alone = self.plan([a], schedule)
+        self.assertEqual(alone["totals"]["unstaffed_stops"], 1)
+        self.assertIn("full route", alone["routes"][0]["unstaffed"][0]["reason"])
+
+    def test_workers_without_hours_get_the_default_shift(self):
+        plan = self.plan([worker("a", "Al", ["Landfill"])], LANDFILL_ONLY)
+        self.assertEqual(plan["totals"]["unstaffed_stops"], 0)
+        self.assertEqual(plan["workers"][0]["shift_start"], "5:00 AM")
+
+    def test_changing_hours_changes_the_crew_version(self):
+        a = worker("a", "Al", ["Landfill"])
+        self.assertNotEqual(workers_version([a]), workers_version([{**a, "shift_start": "06:00"}]))

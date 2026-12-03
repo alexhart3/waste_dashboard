@@ -3,13 +3,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "./AuthGate";
 import ChartCard from "./ChartCard";
+import OnCallRequests from "./OnCallRequests";
 import StreamTag from "./StreamTag";
 import WorkerForm from "./WorkerForm";
 import { SignInRequiredError } from "@/lib/authApi";
 import { matchCrewUpload, type CrewRow, type CrewUploadResult } from "@/lib/crewUpload";
 import { readSpreadsheet } from "@/lib/readSpreadsheet";
 import {
-    CREW_DAYS, CREW_STREAMS, crewApi, dayLabel,
+    CREW_DAYS, CREW_STREAMS, crewApi, dayLabel, shiftLabel,
     type RouteStatus, type StaleReason, type Worker, type WorkerInput,
 } from "@/lib/crewApi";
 
@@ -59,6 +60,10 @@ export default function CrewManager() {
         } finally {
             setBusy(null);
         }
+    }, [token, fail]);
+
+    const reloadRoutes = useCallback(async () => {
+        try { setStatus(await crewApi.routes(token)); } catch (e) { fail(e); }
     }, [token, fail]);
 
     // ---------- load
@@ -149,7 +154,8 @@ export default function CrewManager() {
         if (!crewUpload) return;
         const input = (r: CrewRow): WorkerInput => ({
             name: r.name, employee_id: r.employee_id, streams: r.streams, days: r.days,
-            max_lifts_per_shift: r.max_lifts_per_shift, overtime_lifts: r.overtime_lifts, active: r.active,
+            max_lifts_per_shift: r.max_lifts_per_shift, overtime_lifts: r.overtime_lifts,
+            shift_start: r.shift_start, shift_end: r.shift_end, active: r.active,
         });
         const adds = crewUpload.added.map((c) => input(c.row));
         const updates = crewUpload.updated.map((c) => ({ ...input(c.row), id: c.existing!.id }));
@@ -210,10 +216,16 @@ export default function CrewManager() {
                     </p>
                 )}
                 {plan && plan.totals.unstaffed_stops > 0 && (
-                    <p className="crew-banner crit" role="alert">
+                    <div className="crew-banner crit" role="alert">
                         {plan.totals.unstaffed_stops} stop{plan.totals.unstaffed_stops === 1 ? "" : "s"} ({plan.totals.unstaffed_lifts} lifts) have nobody available.
-                        Add a worker who can drive that truck on that day, or raise someone’s max lifts per shift or overtime lifts.
-                    </p>
+                        Add a worker who can drive that truck on that day and is on shift at that time, or raise someone’s max lifts per shift or overtime lifts.
+                        <details className="crew-unstaffed-list">
+                            <summary>Which stops, and why</summary>
+                            <ul>{plan.routes.flatMap((r) => r.unstaffed.map((g) => (
+                                <li key={g.id}><b>{dayLabel[r.day]} · {r.stream}</b> · {g.location} <span className="mono">{g.time_window}</span> ({g.lifts} lifts){g.reason ? <> — {g.reason}</> : null}</li>
+                            )))}</ul>
+                        </details>
+                    </div>
                 )}
                 {plan && ((plan.totals.overtime_lifts ?? 0) > 0 || (plan.totals.two_truck_days ?? 0) > 0) && (
                     <p className="crew-banner warn" role="status">
@@ -265,6 +277,8 @@ export default function CrewManager() {
                 ) : <p className="empty-state">No routes yet.</p>}
             </ChartCard>
 
+            <OnCallRequests token={token} plan={plan} signOut={signOut} onRoutesChanged={() => void reloadRoutes()} />
+
             <ChartCard
                 title="Crew"
                 subtitle="Everyone who can be given a route. Saving a change re-assigns the routes."
@@ -293,7 +307,7 @@ export default function CrewManager() {
                                         {crewUpload.added.map((c) => (
                                             <tr key={`a${c.row.row}`}>
                                                 <td><b>{c.row.name}</b> <span className="crew-ot">new</span></td>
-                                                <td>{c.row.streams.join(", ")} · {c.row.days.map((d) => dayLabel[d]).join(" ")} · max {c.row.max_lifts_per_shift}, +{c.row.overtime_lifts} OT{c.row.active ? "" : " · inactive"}</td>
+                                                <td>{c.row.streams.join(", ")} · {c.row.days.map((d) => dayLabel[d]).join(" ")} · {shiftLabel(c.row)} · max {c.row.max_lifts_per_shift}, +{c.row.overtime_lifts} OT{c.row.active ? "" : " · inactive"}</td>
                                             </tr>
                                         ))}
                                         {crewUpload.updated.map((c) => (
@@ -332,7 +346,7 @@ export default function CrewManager() {
                 {workers.length ? (
                     <div className="tscroll">
                         <table>
-                            <thead><tr><th>Name</th><th>Trucks</th><th>Days</th><th>Max / shift</th><th>Overtime</th><th>This week</th><th /></tr></thead>
+                            <thead><tr><th>Name</th><th>Trucks</th><th>Days</th><th>Hours</th><th>Max / shift</th><th>Overtime</th><th>This week</th><th /></tr></thead>
                             <tbody>
                                 {[...workers].sort((a, b) => a.name.localeCompare(b.name)).map((w) => {
                                     const s = sheets.get(w.id);
@@ -345,6 +359,7 @@ export default function CrewManager() {
                                             </td>
                                             <td>{w.streams.join(", ")}</td>
                                             <td className="nowrap">{w.days.map((d) => dayLabel[d]).join(" ")}</td>
+                                            <td className="nowrap">{shiftLabel(w)}</td>
                                             <td className="mono">{w.max_lifts_per_shift}</td>
                                             <td className="mono">{w.overtime_lifts ? `+${w.overtime_lifts}` : <span className="muted">none</span>}</td>
                                             <td className="nowrap">{s ? <>{`${s.shifts.length} shift${s.shifts.length === 1 ? "" : "s"} · ${s.lifts} lifts`}
@@ -377,6 +392,7 @@ export default function CrewManager() {
             >
                 {sheet ? (sheet.shifts.length ? (
                     <div className="crew-sheet">
+                        {sheet.shift_start && <p className="muted">{sheet.name} works {sheet.shift_start}–{sheet.shift_end}. Every stop below is in those hours.</p>}
                         {sheet.shifts.map((sh) => (
                             <section key={`${sh.day}-${sh.stream}`} className="crew-shift">
                                 <h3><span>{dayLabel[sh.day]}</span> <StreamTag stream={sh.stream} />
@@ -387,7 +403,8 @@ export default function CrewManager() {
                                     {sh.groups.map((g) => (
                                         <li key={g.id}>
                                             <span className="mono crew-time">{g.time_window}</span>
-                                            <span className="crew-stop">{g.location}</span>
+                                            <span className="crew-stop">{g.location}
+                                                {g.oncall?.map((oc) => <span key={String(oc.id)} className="crew-ot" title={oc.note || undefined}>On call{oc.note ? `: ${oc.note}` : ""}</span>)}</span>
                                             <span className="muted">{g.stops.map((s) => `${s.containers} × ${s.size}`).join(", ")} · acct {g.stops.map((s) => s.account).join(", ")}</span>
                                         </li>
                                     ))}

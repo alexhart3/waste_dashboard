@@ -1,5 +1,9 @@
-"""The team's pickup schedule: days chosen on the Schedule tab, saved for everyone and used to plan crew routes."""
-from typing import Optional
+"""The team's pickup schedule: days chosen on the Schedule tab, saved for everyone and used to plan crew routes.
+
+There are two seasons: "semester" and "break" (summer and other breaks). Each has its own saved team schedule; the
+current season decides which one the crew runs, and which model days (semester or summer) it starts from."""
+from typing import Literal, Optional
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
@@ -7,6 +11,8 @@ from endpoints import crew
 from utils import route_assignment as ra
 
 router = APIRouter(prefix="/schedule", tags=["schedule"])
+Season = Literal["semester", "break"]
+HISTORY_LIMIT = 60
 
 
 class Assignment(BaseModel):
@@ -18,6 +24,12 @@ class Assignment(BaseModel):
 
 class ScheduleIn(BaseModel):
     assignments: list[Assignment] = Field(min_length=1, max_length=5000)
+    # which season's schedule this is; the current season when omitted
+    season: Optional[Season] = None
+
+
+class SeasonIn(BaseModel):
+    season: Season
 
 
 def model_days(schedule):
@@ -25,18 +37,63 @@ def model_days(schedule):
             for r in schedule["schedule"]}
 
 
+def season_or_current(season: Optional[str]) -> str:
+    return season if season in ra.SEASONS else crew.current_season()["season"]
+
+
+def replan_quietly():
+    """Re-plan the routes; a planning failure is reported with the save rather than failing it."""
+    try:
+        return crew.replan(), None
+    except HTTPException as error:
+        return None, str(error.detail)
+
+
 @router.get("")
-def get_schedule():
-    """The saved team schedule (or null: the model's recommended days are in use)."""
-    saved = crew.latest_saved_schedule()
-    return {"saved": None if saved is None else {"saved_at": saved["saved_at"], "assignments": saved["assignments"]}}
+def get_schedule(season: Optional[Season] = None):
+    """A season's saved team schedule (or null: the model's days are in use). The current season by default."""
+    season = season_or_current(season)
+    saved = crew.latest_saved_schedule(season)
+    return {"season": season,
+            "saved": None if saved is None else {"saved_at": saved["saved_at"], "assignments": saved["assignments"]}}
+
+
+@router.get("/season")
+def get_season():
+    """Which schedule the crew runs now: "semester", or "break" (summer and other breaks), and since when."""
+    return crew.current_season()
+
+
+@router.post("/season")
+def set_season(body: SeasonIn):
+    """Switch between the semester and break schedules. Re-plans the crew's routes on the new season's days."""
+    now = crew.current_season()
+    if now["season"] == body.season:
+        return {**now, "changed": False, "routes": None, "planning_error": None}
+    rows = crew.run(crew.database().table(crew.SEASON).insert({"season": body.season}), "switch the season")
+    routes, planning_error = replan_quietly()
+    return {"season": body.season, "set_at": (rows[0] if rows else {}).get("set_at"), "changed": True,
+            "routes": routes, "planning_error": planning_error}
+
+
+@router.get("/history")
+def schedule_history(season: Optional[Season] = None):
+    """Recent saved team schedules for a season, newest first. The pickup review uses these to tell when each
+    service's days last changed, so a new schedule is judged on its own data."""
+    season = season_or_current(season)
+    rows = crew.run(crew.database().table(crew.SCHEDULES).select("*").order("id", desc=True)
+                    .limit(HISTORY_LIMIT), "load the schedule history")
+    return {"season": season,
+            "versions": [{"saved_at": r.get("saved_at"), "assignments": r.get("assignments") or []}
+                         for r in rows if (r.get("season") or "semester") == season]}
 
 
 @router.post("")
 def save_schedule(body: ScheduleIn):
-    """Save the team schedule, then re-plan the crew's routes on it (if there is a crew)."""
-    model = crew.load_model_schedule()
-    known = model_days(model)
+    """Save a season's team schedule. If it's the current season, re-plan the crew's routes on it."""
+    current = crew.current_season()["season"]
+    season = body.season or current
+    known = model_days(crew.load_season_model(season))
     clean, unknown, seen = [], 0, set()
     for a in body.assignments:
         key = a.key or (f"{a.account}-{a.stream}" if a.account and a.stream else None)
@@ -54,17 +111,13 @@ def save_schedule(body: ScheduleIn):
     if not clean:
         raise HTTPException(422, "None of these services are in the current schedule data.")
     changed = sum(1 for a in clean if a["days"] != known[a["key"]])
-    rows = crew.run(crew.database().table(crew.SCHEDULES).insert({"assignments": clean, "services": len(clean),
-                                                          "changed_from_model": changed}), "save the schedule")
+    row = {"assignments": clean, "services": len(clean), "changed_from_model": changed}
+    if season != "semester":
+        row["season"] = season  # the column only needs to exist once break schedules are saved
+    rows = crew.run(crew.database().table(crew.SCHEDULES).insert(row), "save the schedule")
     saved = rows[0] if rows else {"saved_at": None, "assignments": clean}
 
-    workers = crew.list_workers()
-    plan, planning_error = None, None
-    if any(w.get("active", True) for w in workers):
-        try:
-            plan = crew.assign_and_save(ra.apply_saved_schedule(model, saved), workers)
-        except HTTPException as error:
-            planning_error = str(error.detail)
-    return {"saved": {"saved_at": saved.get("saved_at"), "assignments": clean},
+    routes, planning_error = replan_quietly() if season == current else (None, None)
+    return {"season": season, "saved": {"saved_at": saved.get("saved_at"), "assignments": clean},
             "services": len(clean), "changed_from_model": changed, "not_in_data": unknown,
-            "routes": None if plan is None else plan["totals"], "planning_error": planning_error}
+            "routes": routes, "planning_error": planning_error}

@@ -11,6 +11,8 @@ type SacPickupScheduleAttributes = DetailedHTMLProps<HTMLAttributes<HTMLElement>
   "save-url"?: string;
   "stream-labels"?: string;
   readonly?: string;
+  /** Page for on-call requests: adds "+ Add event" and "Request a pickup" links to the on-call section. */
+  "oncall-href"?: string;
 };
 
 declare module "react" {

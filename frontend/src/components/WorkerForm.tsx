@@ -1,11 +1,12 @@
 "use client";
 
 import { type FormEvent, useState } from "react";
-import { CREW_DAYS, CREW_STREAMS, dayLabel, type CrewDay, type CrewStream, type Worker, type WorkerInput } from "@/lib/crewApi";
+import { CREW_DAYS, CREW_STREAMS, DEFAULT_SHIFT, dayLabel, type CrewDay, type CrewStream, type Worker, type WorkerInput } from "@/lib/crewApi";
 import { WASTE_STREAMS } from "@/lib/wasteStreams";
 
 const empty: WorkerInput = {
-    name: "", employee_id: null, streams: ["Landfill"], days: ["MON", "TUE", "WED", "THU", "FRI"], max_lifts_per_shift: 40, overtime_lifts: 10, active: true,
+    name: "", employee_id: null, streams: ["Landfill"], days: ["MON", "TUE", "WED", "THU", "FRI"], max_lifts_per_shift: 40, overtime_lifts: 10,
+    shift_start: DEFAULT_SHIFT.start, shift_end: DEFAULT_SHIFT.end, active: true,
 };
 
 /** Add or edit one crew member: name, trucks they can drive, days they work and how many lifts fit in a shift. */
@@ -15,7 +16,10 @@ export default function WorkerForm({ worker, busy, onSave, onCancel }: {
     onSave: (input: WorkerInput) => void;
     onCancel: () => void;
 }) {
-    const [form, setForm] = useState<WorkerInput>(() => (worker ? { ...worker, overtime_lifts: worker.overtime_lifts ?? 0 } : { ...empty }));
+    const [form, setForm] = useState<WorkerInput>(() => (worker ? {
+        ...worker, overtime_lifts: worker.overtime_lifts ?? 0,
+        shift_start: worker.shift_start || DEFAULT_SHIFT.start, shift_end: worker.shift_end || DEFAULT_SHIFT.end,
+    } : { ...empty }));
     const [error, setError] = useState("");
 
     const toggle = <T extends string>(list: T[], value: T, order: readonly T[]) =>
@@ -33,6 +37,10 @@ export default function WorkerForm({ worker, busy, onSave, onCancel }: {
         if (!Number.isInteger(form.overtime_lifts) || form.overtime_lifts < 0 || form.overtime_lifts > 200) {
             return setError("Overtime lifts must be a whole number from 0 to 200.");
         }
+        if (!/^\d{2}:\d{2}$/.test(form.shift_start) || !/^\d{2}:\d{2}$/.test(form.shift_end)) {
+            return setError("Enter the shift’s start and end times.");
+        }
+        if (form.shift_start === form.shift_end) return setError("The shift has to end at a different time than it starts.");
         setError("");
         onSave({ ...form, name, employee_id: form.employee_id?.trim() || null });
     }
@@ -59,6 +67,18 @@ export default function WorkerForm({ worker, busy, onSave, onCancel }: {
                     <span className="lbl">Overtime lifts if short</span>
                     <input className="ctl" type="number" min={0} max={200} step={1} value={form.overtime_lifts}
                         onChange={(e) => setForm({ ...form, overtime_lifts: Number(e.target.value) })} />
+                </label>
+            </div>
+            <div className="crew-form-row">
+                <label className="crew-field crew-field-narrow" title="Routes only give this person stops whose pickup window falls in their hours.">
+                    <span className="lbl">Shift starts</span>
+                    <input className="ctl" type="time" step={900} value={form.shift_start} required
+                        onChange={(e) => setForm({ ...form, shift_start: e.target.value })} />
+                </label>
+                <label className="crew-field crew-field-narrow">
+                    <span className="lbl">Shift ends</span>
+                    <input className="ctl" type="time" step={900} value={form.shift_end} required
+                        onChange={(e) => setForm({ ...form, shift_end: e.target.value })} />
                 </label>
             </div>
             <fieldset className="crew-field">

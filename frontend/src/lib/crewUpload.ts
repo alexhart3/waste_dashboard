@@ -3,7 +3,7 @@
  * Pure functions (no DOM), unit-tested. Column names are matched loosely, in any order; the header can be in the
  * first 10 rows. Needed: a name column, and days (one column like "Mon-Fri" / "MWF", or one column per day marked X).
  * Optional: employee ID, trucks (one column like "Landfill, Recycling" / "All", or one column per truck), max per
- * shift, overtime, active.
+ * shift, overtime, active, and shift hours (one column like "5:00 AM - 1:30 PM", or start and end columns).
  */
 import { norm, parseDays, parseStream, simple, TRUTHY, UPLOAD_DAYS, type Cell, type UploadDay } from "./scheduleUpload.ts";
 
@@ -12,14 +12,63 @@ export type CrewTruck = (typeof CREW_TRUCKS)[number];
 const DASHBOARD_NAME: Record<string, CrewTruck> = { Trash: "Landfill", Recycling: "Recycling", Organics: "Compost" };
 export const DEFAULT_MAX = 40;
 export const DEFAULT_OVERTIME = 10;
+export const DEFAULT_SHIFT_START = "05:00";
+export const DEFAULT_SHIFT_END = "13:30";
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/**
+ * One time of day -> 24-hour "HH:MM". Reads "5:30 AM", "5am", "17:00", "noon", Excel times (a fraction of a day)
+ * and dates. `pmHint` reads a bare "1:30" as afternoon (used for a shift's end). null if it isn't a time.
+ */
+export function parseClock(v: Cell | Date, pmHint = false): string | null {
+    if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : `${pad(v.getUTCHours())}:${pad(v.getUTCMinutes())}`;
+    if (typeof v === "number") {
+        if (v < 0 || v >= 1) return null;
+        const mins = Math.round(v * 24 * 60) % (24 * 60);
+        return `${pad(Math.floor(mins / 60))}:${pad(mins % 60)}`;
+    }
+    const t = norm(v).toLowerCase().replace(/\./g, "").trim();
+    if (t === "noon") return "12:00";
+    if (t === "midnight") return "00:00";
+    const m = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm|a|p)?$/.exec(t);
+    if (!m) return null;
+    let h = Number(m[1]);
+    const mins = Number(m[2] ?? 0);
+    if (mins > 59) return null;
+    if (m[3]) {
+        if (h < 1 || h > 12) return null;
+        h = (h % 12) + (m[3].startsWith("p") ? 12 : 0);
+    } else {
+        if (h > 23) return null;
+        if (m[2] === undefined && h > 12) return null; // "17" alone is not a time
+        if (pmHint && h >= 1 && h < 12) h += 12;
+    }
+    return `${pad(h)}:${pad(mins)}`;
+}
+
+/** "5:00 AM - 1:30 PM", "5am-1:30pm", "05:00–13:30", "6 to 2:30" -> [start, end]. null if it can't be read. */
+export function parseShift(v: Cell | Date): [string, string] | null {
+    const parts = norm(v as Cell).split(/\s*(?:-|–|—|to|until|till)\s*/i).filter(Boolean);
+    if (parts.length !== 2) return null;
+    const start = parseClock(parts[0]);
+    if (!start) return null;
+    let end = parseClock(parts[1]);
+    if (!end) return null;
+    // a bare end hour before the start ("6-2:30") means the afternoon
+    if (end <= start && !/[ap]/i.test(parts[1])) end = parseClock(parts[1], true);
+    if (!end || end === start) return null;
+    return [start, end];
+}
+
 
 export type ExistingWorker = {
     id: string; name: string; employee_id: string | null; streams: string[]; days: string[];
-    max_lifts_per_shift: number; overtime_lifts?: number; active: boolean;
+    max_lifts_per_shift: number; overtime_lifts?: number; shift_start?: string; shift_end?: string; active: boolean;
 };
 export type CrewRow = {
     row: number; name: string; employee_id: string | null; streams: CrewTruck[]; days: UploadDay[];
-    max_lifts_per_shift: number; overtime_lifts: number; active: boolean;
+    max_lifts_per_shift: number; overtime_lifts: number; shift_start: string; shift_end: string; active: boolean;
 };
 export type CrewChange = { row: CrewRow; existing: ExistingWorker | null; changes: string[] };
 export type CrewUploadResult = {
@@ -51,7 +100,7 @@ export function parseTrucks(v: Cell): CrewTruck[] | null {
 
 type Columns = {
     name?: number; first?: number; last?: number; employee?: number; days?: number; trucks?: number;
-    max?: number; overtime?: number; active?: number;
+    max?: number; overtime?: number; active?: number; hours?: number; start?: number; end?: number;
     perDay: Partial<Record<UploadDay, number>>; perTruck: Partial<Record<CrewTruck, number>>;
 };
 const DAY_HEADERS: Record<string, UploadDay> = {
@@ -75,6 +124,9 @@ function findColumns(header: Cell[]): Columns {
         else if (/^(max|max lifts|max per shift|max lifts per shift|max containers|capacity|lifts per shift|containers per shift|max per day)$/.test(s)) set("max");
         else if (/^(overtime|ot|overtime lifts|extra lifts|extra|overtime if short|ot lifts)$/.test(s)) set("overtime");
         else if (/^(active|status|employment status)$/.test(s)) set("active");
+        else if (/^(shift|hours|shift hours|work hours|working hours|shift time|shift times|time|times)$/.test(s)) set("hours");
+        else if (/^(start|start time|shift start|starts|time in|clock in|in)$/.test(s)) set("start");
+        else if (/^(end|end time|shift end|ends|finish|finish time|time out|clock out|out)$/.test(s)) set("end");
         else {
             const stream = parseStream(h);
             if (stream && s.split(" ").length <= 2) c.perTruck[DASHBOARD_NAME[stream]] ??= i;
@@ -99,6 +151,8 @@ function describe(c: Columns, header: Cell[]) {
     if (c.max !== undefined) out.push(`max per shift ${n(c.max)}`);
     if (c.overtime !== undefined) out.push(`overtime ${n(c.overtime)}`);
     if (c.active !== undefined) out.push(`active ${n(c.active)}`);
+    if (c.hours !== undefined) out.push(`shift hours ${n(c.hours)}`);
+    else if (c.start !== undefined || c.end !== undefined) out.push(`shift ${[c.start, c.end].filter((i) => i !== undefined).map(n).join(" to ")}`);
     return out;
 }
 
@@ -173,9 +227,24 @@ function readRows(sheet: { name?: string; rows: Cell[][] }, h: number, c: Column
         const active = c.active !== undefined ? readActive(cells[c.active]) : true;
         if (active === null) return bad(`Couldn't tell if “${norm(cells[c.active!])}” means active or not.`);
 
+        let shift: [string, string] = [DEFAULT_SHIFT_START, DEFAULT_SHIFT_END];
+        if (c.hours !== undefined && norm(cells[c.hours])) {
+            const read = parseShift(cells[c.hours]);
+            if (!read) return bad(`Couldn't read the shift hours “${norm(cells[c.hours])}”. Write them like 5:00 AM - 1:30 PM.`);
+            shift = read;
+        } else if (c.start !== undefined || c.end !== undefined) {
+            const start = c.start !== undefined && norm(cells[c.start]) ? parseClock(cells[c.start]) : DEFAULT_SHIFT_START;
+            const endCell = c.end !== undefined ? cells[c.end] : null;
+            let end = endCell !== null && norm(endCell) ? parseClock(endCell) : DEFAULT_SHIFT_END;
+            if (start && end && end <= start && typeof endCell === "string" && !/[ap]/i.test(endCell)) end = parseClock(endCell, true);
+            if (!start || !end || start === end) return bad(`Couldn't read the shift start/end “${[c.start, c.end].filter((x) => x !== undefined).map((x) => norm(cells[x!])).join(" – ")}”. Use times like 5:00 AM.`);
+            shift = [start, end];
+        }
+
         const employee_id = c.employee !== undefined ? idText(cells[c.employee]) || null : null;
         const key = employee_id ? `id:${employee_id.toLowerCase()}` : `name:${personKey(name)}`;
-        seen.set(key, { row: rowNumber, name, employee_id, streams, days, max_lifts_per_shift: max, overtime_lifts: overtime, active });
+        seen.set(key, { row: rowNumber, name, employee_id, streams, days, max_lifts_per_shift: max, overtime_lifts: overtime,
+            shift_start: shift[0], shift_end: shift[1], active });
     });
 
     const added: CrewChange[] = [], updated: CrewChange[] = [], unchanged: CrewChange[] = [];
@@ -215,6 +284,14 @@ function readRows(sheet: { name?: string; rows: Cell[][] }, h: number, c: Column
         if (c.overtime !== undefined) {
             if ((existing.overtime_lifts ?? 0) !== row.overtime_lifts) changes.push(`overtime ${existing.overtime_lifts ?? 0} → ${row.overtime_lifts}`);
         } else row.overtime_lifts = existing.overtime_lifts ?? DEFAULT_OVERTIME;
+        if (c.hours !== undefined || c.start !== undefined || c.end !== undefined) {
+            const was = `${existing.shift_start ?? DEFAULT_SHIFT_START}–${existing.shift_end ?? DEFAULT_SHIFT_END}`;
+            const now = `${row.shift_start}–${row.shift_end}`;
+            if (was !== now) changes.push(`hours ${was} → ${now}`);
+        } else {
+            row.shift_start = existing.shift_start ?? DEFAULT_SHIFT_START;
+            row.shift_end = existing.shift_end ?? DEFAULT_SHIFT_END;
+        }
         if (existing.active !== row.active) changes.push(row.active ? "back to active" : "marked inactive");
         (changes.length ? updated : unchanged).push({ row, existing, changes });
     }
@@ -223,6 +300,9 @@ function readRows(sheet: { name?: string; rows: Cell[][] }, h: number, c: Column
     if (c.trucks === undefined && !Object.keys(c.perTruck).length) defaults.push("no trucks column: new people can drive all trucks, current people keep theirs");
     if (c.max === undefined) defaults.push(`no max-per-shift column: new people get ${DEFAULT_MAX}, current people keep theirs`);
     if (c.overtime === undefined) defaults.push(`no overtime column: new people get ${DEFAULT_OVERTIME}, current people keep theirs`);
+    if (c.hours === undefined && c.start === undefined && c.end === undefined) {
+        defaults.push(`no shift hours column: new people work ${DEFAULT_SHIFT_START}–${DEFAULT_SHIFT_END}, current people keep theirs`);
+    }
 
     return {
         sheet: sheet.name, headerRow: h + 1, columns: describe(c, sheet.rows[h] ?? []), defaults, rows,

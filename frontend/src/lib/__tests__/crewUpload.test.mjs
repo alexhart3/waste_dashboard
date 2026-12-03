@@ -50,7 +50,7 @@ test('without trucks or limits columns, current people keep theirs and new peopl
     assert.deepEqual(r.updated[0].changes, ['days Mon Wed → Mon Wed Fri']);
     assert.deepEqual(r.updated[0].row.streams, ['Recycling', 'Compost']);
     assert.deepEqual([r.added[0].row.streams.length, r.added[0].row.max_lifts_per_shift, r.added[0].row.overtime_lifts], [3, 40, 10]);
-    assert.equal(r.defaults.length, 3);
+    assert.equal(r.defaults.length, 4); // trucks, max, overtime, shift hours
 });
 
 test('status column can mark someone inactive', () => {
@@ -97,4 +97,37 @@ test('conflicting IDs and ambiguous names cannot overwrite or deactivate existin
     assert.equal(ambiguous.updated.length, 0);
     assert.equal(ambiguous.problems.length, 1);
     assert.equal(ambiguous.notInFile.length, 0);
+});
+
+test('reads shift hours written the usual ways', async () => {
+    const { parseClock, parseShift } = await import('../crewUpload.ts');
+    assert.equal(parseClock('5:30 AM'), '05:30');
+    assert.equal(parseClock('5am'), '05:00');
+    assert.equal(parseClock('1:30 p.m.'), '13:30');
+    assert.equal(parseClock('17:00'), '17:00');
+    assert.equal(parseClock('noon'), '12:00');
+    assert.equal(parseClock(0.25), '06:00'); // Excel time
+    assert.equal(parseClock('soon'), null);
+    assert.equal(parseClock('13:00 PM'), null);
+    assert.deepEqual(parseShift('5:00 AM - 1:30 PM'), ['05:00', '13:30']);
+    assert.deepEqual(parseShift('5am-1:30pm'), ['05:00', '13:30']);
+    assert.deepEqual(parseShift('05:00–13:30'), ['05:00', '13:30']);
+    assert.deepEqual(parseShift('6 to 2:30'), ['06:00', '14:30']); // a bare end before the start is the afternoon
+    assert.equal(parseShift('5:00 AM'), null);
+});
+
+test('shift hours from a staff list: one column, or start and end', async () => {
+    const { matchCrewUpload } = await import('../crewUpload.ts');
+    const one = matchCrewUpload([{ rows: [['Name', 'Days', 'Shift'], ['Ana', 'M-F', '6:00 AM - 2:30 PM'], ['Bo', 'MWF', 'whenever']] }], []);
+    assert.equal(one.added[0].row.shift_start, '06:00');
+    assert.equal(one.added[0].row.shift_end, '14:30');
+    assert.match(one.problems[0].reason, /shift hours “whenever”/);
+    const two = matchCrewUpload([{ rows: [['Name', 'Days', 'Start time', 'End time'], ['Ana', 'M-F', '7:30', '4']] }], []);
+    assert.deepEqual([two.added[0].row.shift_start, two.added[0].row.shift_end], ['07:30', '16:00']);
+    const existing = [{ id: 'w1', name: 'Ana', employee_id: null, streams: ['Landfill'], days: ['MON'], max_lifts_per_shift: 40, shift_start: '05:00', shift_end: '13:30', active: true }];
+    const keep = matchCrewUpload([{ rows: [['Name', 'Days'], ['Ana', 'Mon']] }], existing);
+    assert.equal(keep.unchanged.length, 1); // no hours column: keeps her hours
+    assert.equal(keep.unchanged[0].row.shift_start, '05:00');
+    const change = matchCrewUpload([{ rows: [['Name', 'Days', 'Hours'], ['Ana', 'Mon', '6am-2:30pm']] }], existing);
+    assert.deepEqual(change.updated[0].changes, ['hours 05:00–13:30 → 06:00–14:30']);
 });

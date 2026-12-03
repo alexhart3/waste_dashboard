@@ -8,6 +8,7 @@ from endpoints.auth import router as auth_router
 from endpoints.pickups import router as pickups_router
 from endpoints.crew import router as crew_router
 from endpoints.schedule import router as schedule_router
+from endpoints.oncall import router as oncall_router
 from utils.auth import require_admin
 
 import uvicorn
@@ -33,6 +34,7 @@ app.include_router(dashboard_router, dependencies=[Depends(require_admin)])
 app.include_router(pickups_router)
 app.include_router(crew_router, dependencies=[Depends(require_admin)])
 app.include_router(schedule_router, dependencies=[Depends(require_admin)])
+app.include_router(oncall_router, dependencies=[Depends(require_admin)])
 
 
 @app.middleware("http")

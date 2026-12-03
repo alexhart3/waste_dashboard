@@ -14,20 +14,33 @@ export type Worker = {
     max_lifts_per_shift: number;
     /** Extra lifts this person can take on a day when the crew is short (overtime). 0 = never. */
     overtime_lifts: number;
+    /** Shift hours, 24-hour "HH:MM". Routes only give this person stops whose time window falls in them. */
+    shift_start: string;
+    shift_end: string;
     active: boolean;
 };
 export type WorkerInput = Omit<Worker, "id">;
+export const DEFAULT_SHIFT = { start: "05:00", end: "13:30" } as const;
 
 export type RouteStop = { account: string; containers: number; size: string; time_window: string };
-export type StopGroup = { id: string; location: string; category: string; time_window: string; lifts: number; stops: RouteStop[] };
+export type StopGroup = {
+    id: string; location: string; category: string; time_window: string; lifts: number; stops: RouteStop[];
+    /** Unstaffed stops: why nobody could take it. */
+    reason?: string;
+    /** On-call requests (roll-offs, event bins) this stop is for, when it isn't a regular scheduled pickup. */
+    oncall?: { id: string | number; date: string; note: string; type: string }[];
+};
 export type RouteDriver = {
     worker_id: string; name: string; lifts: number; groups: StopGroup[];
+    shift_start?: string; shift_end?: string;
     /** That worker's lifts that day across all trucks, how many are overtime, and how many trucks they run. */
     day_lifts?: number; day_overtime?: number; trucks_that_day?: number;
 };
 export type Route = { day: CrewDay; stream: CrewStream; lifts: number; drivers: RouteDriver[]; unstaffed: StopGroup[] };
 export type WorkerSheet = {
     worker_id: string; name: string; max_lifts_per_shift: number; overtime_allowance?: number; lifts: number;
+    /** Shift hours as shown ("5:00 AM"). */
+    shift_start?: string; shift_end?: string;
     overtime_lifts?: number; two_truck_days?: number;
     shifts: { day: CrewDay; stream: CrewStream; lifts: number; groups: StopGroup[]; day_lifts?: number; day_overtime?: number; trucks_that_day?: number }[];
 };
@@ -82,5 +95,17 @@ export const crewApi = {
     assign: (token: string) => call<RouteStatus>(token, "/crew/routes/assign", { method: "POST" }, 45_000),
 };
 
-
 export const dayLabel: Record<CrewDay, string> = { MON: "Mon", TUE: "Tue", WED: "Wed", THU: "Thu", FRI: "Fri", SAT: "Sat" };
+
+/** "05:30" -> "5:30 AM". */
+export function clockLabel(hhmm: string | null | undefined): string {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm ?? "");
+    if (!m) return hhmm ?? "";
+    const h = Number(m[1]);
+    return `${h % 12 || 12}:${m[2]} ${h < 12 ? "AM" : "PM"}`;
+}
+
+/** A worker's hours, e.g. "5:00 AM–1:30 PM" (the default shift when not set). */
+export function shiftLabel(w: Pick<Worker, "shift_start" | "shift_end">): string {
+    return `${clockLabel(w.shift_start || DEFAULT_SHIFT.start)}–${clockLabel(w.shift_end || DEFAULT_SHIFT.end)}`;
+}

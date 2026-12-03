@@ -15,4 +15,6 @@ export type PickupRecord = {
     contaminationCategory: string | null;
     overflow: boolean;
     status: ServiceStatus;
+    /** The scheduled service this bin belongs to ("201003-Trash"), when the bin is linked to one. */
+    serviceKey?: string | null;
 };

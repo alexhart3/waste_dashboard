@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import ScheduleWorkspace from "@/components/ScheduleWorkspace";
+import ScheduleSeasons from "@/components/ScheduleSeasons";
 
 export const metadata: Metadata = {
   title: "Pickup schedule · Waste Collection Dashboard",
@@ -10,5 +10,5 @@ export const metadata: Metadata = {
 const MAX_LIFTS_PER_DAY = 100;
 
 export default function SchedulePage() {
-  return <ScheduleWorkspace maxLiftsPerDay={MAX_LIFTS_PER_DAY} />;
+  return <ScheduleSeasons maxLiftsPerDay={MAX_LIFTS_PER_DAY} />;
 }
